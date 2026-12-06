@@ -1,7 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { chmod, mkdir, readFile, rename, writeFile } from "node:fs/promises";
-import os from "node:os";
-import path from "node:path";
+import { dpopProof, renewT3Session, T3PairingRequired, type T3Credentials } from "./t3-session.ts";
 
 export function record(value: unknown): Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : {};
@@ -9,58 +7,6 @@ export function record(value: unknown): Record<string, unknown> {
 export function records(value: unknown): Record<string, unknown>[] {
   return Array.isArray(value) ? value.map(record) : [];
 }
-export interface T3Credentials { origin: string; token: string }
-export function serverOrigin(value: string): string {
-  const url = new URL(value);
-  if (url.username || url.password || (url.protocol !== "https:" && !(url.protocol === "http:"
-    && ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname)))) throw new Error("Use HTTPS or a local HTTP server.");
-  return url.origin;
-}
-const credentialFile = path.join(os.homedir(), ".config", "fingertip", "t3-session.json");
-export async function loadCredentials(): Promise<T3Credentials | null> {
-  try {
-    const value = record(JSON.parse(await readFile(credentialFile, "utf8")));
-    return typeof value.origin === "string" && typeof value.token === "string"
-      ? { origin: serverOrigin(value.origin), token: value.token } : null;
-  } catch { return null; }
-}
-export async function saveCredentials(value: T3Credentials): Promise<void> {
-  await mkdir(path.dirname(credentialFile), { recursive: true, mode: 0o700 });
-  const temporary = `${credentialFile}.${randomUUID()}`;
-  await writeFile(temporary, JSON.stringify(value), { mode: 0o600 });
-  await chmod(temporary, 0o600);
-  await rename(temporary, credentialFile);
-}
-export async function pairT3(link: string, request: typeof fetch = fetch, serverAddress?: string): Promise<T3Credentials> {
-  const url = new URL(link.trim());
-  const desktop = url.protocol === "t3code:" || url.protocol === "t3code-dev:";
-  if (desktop && (url.hostname !== "app" || url.pathname !== "/pair" || url.username || url.password)) {
-    throw new Error("Unsupported T3 pairing link. Copy the link from Connections.");
-  }
-  if (desktop && !serverAddress?.trim()) {
-    throw new Error("Enter the HTTP server address shown under T3 Settings → Connections → Version.");
-  }
-  // Desktop links carry a code but no backend host. Never guess a server for a credential.
-  const origin = serverOrigin(desktop ? serverAddress!.trim() : url.href);
-  const token = new URLSearchParams(url.hash.slice(1)).get("token");
-  if (!token) throw new Error("Paste a T3 pairing link containing #token=…");
-  const response = await request(`${origin}/oauth/token`, {
-    method: "POST", redirect: "error", signal: AbortSignal.timeout(10_000),
-    body: new URLSearchParams({
-      grant_type: "urn:ietf:params:oauth:grant-type:token-exchange",
-      subject_token: token,
-      subject_token_type: "urn:t3:params:oauth:token-type:environment-bootstrap",
-      requested_token_type: "urn:ietf:params:oauth:token-type:access_token",
-      scope: "orchestration:read orchestration:operate",
-      client_label: "Fingertip Stream Deck", client_device_type: "desktop", client_os: "macOS",
-    }),
-  });
-  if (!response.ok) throw new Error(`T3 pairing failed (HTTP ${response.status}). Create a fresh pairing link.`);
-  const value = record(await response.json());
-  if (typeof value.access_token !== "string" || value.token_type !== "Bearer") throw new Error("Unsupported T3 session.");
-  return { origin, token: value.access_token };
-}
-
 interface Pending {
   resolve(value: unknown): void;
   reject(error: Error): void;
@@ -76,24 +22,38 @@ export class T3Client {
   #generation = 0;
   environmentId = "";
   version = "";
-  readonly credentials: T3Credentials;
+  #credentials: T3Credentials;
+  #renewal: Promise<void> | null = null;
   readonly onDisconnect: () => void;
   readonly request: typeof fetch;
   readonly socketFactory: (url: string) => WebSocket;
   constructor(credentials: T3Credentials, onDisconnect: () => void,
     request: typeof fetch = fetch, socketFactory = (url: string) => new WebSocket(url)) {
-    this.credentials = credentials; this.onDisconnect = onDisconnect; this.request = request; this.socketFactory = socketFactory;
+    this.#credentials = credentials; this.onDisconnect = onDisconnect; this.request = request; this.socketFactory = socketFactory;
+  }
+
+  async #renewIfDue(): Promise<void> {
+    const current = this.#credentials;
+    if (!current.dpop || current.dpop.expiresAt > Date.now() + 60_000) return;
+    this.#renewal ??= renewT3Session(current, this.request)
+      .then(next => { this.#credentials = next; })
+      .finally(() => { this.#renewal = null; });
+    await this.#renewal;
   }
 
   async http(route: string, method = "GET"): Promise<unknown> {
-    const response = await this.request(`${this.credentials.origin}${route}`, {
-      method, headers: { Authorization: `Bearer ${this.credentials.token}`,
+    await this.#renewIfDue();
+    const { origin, token, dpop } = this.#credentials;
+    const url = origin + route;
+    const response = await this.request(url, {
+      method, headers: { Authorization: `${dpop ? "DPoP" : "Bearer"} ${token}`,
+        ...(dpop ? { DPoP: dpopProof(dpop.privateKey, method, url, token) } : {}),
         ...(route.startsWith("/api/orchestration/") ? { "x-t3-orchestration-protocol": "2" } : {}),
       },
       redirect: "error", signal: AbortSignal.timeout(10_000),
     });
-    if (!response.ok) throw new Error(response.status === 401 || response.status === 403
-      ? "T3 access denied. Pair again with read and operate access." : `T3 request failed (HTTP ${response.status}).`);
+    if (response.status === 401 || response.status === 403) throw new T3PairingRequired();
+    if (!response.ok) throw new Error(`T3 request failed (HTTP ${response.status}).`);
     return response.json();
   }
   async connect(): Promise<void> {
@@ -107,7 +67,8 @@ export class T3Client {
     const ticket = record(await this.http("/api/auth/websocket-ticket/rpc", "POST"));
     if (typeof ticket.ticket !== "string") throw new Error("Invalid T3 WebSocket ticket.");
     if (generation !== this.#generation) throw new Error("Connection cancelled.");
-    const url = new URL("/ws", this.credentials.origin);
+    const url = new URL("/ws", this.#credentials.origin);
+    if (this.#credentials.dpop) url.searchParams.set("dpop", dpopProof(this.#credentials.dpop.privateKey, "GET", url.href, ticket.ticket));
     url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
     url.searchParams.set("wsTicket", ticket.ticket);
     url.searchParams.set("orchestrationProtocol", "2");
@@ -131,7 +92,10 @@ export class T3Client {
     this.#lastFrame = Date.now();
     this.#heartbeat = setInterval(() => {
       if (Date.now() - this.#lastFrame > 15_000) this.#lost(socket);
-      else this.#send({ _tag: "Ping" });
+      else {
+        this.#send({ _tag: "Ping" });
+        void this.#renewIfDue().catch(() => this.#lost(socket));
+      }
     }, 5_000);
   }
   #send(message: unknown): void {

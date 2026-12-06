@@ -13,7 +13,8 @@ import { renderSnapshotDataUrl } from "../runtime/task-key-render-queue.ts";
 import { FastModeKeyAnimator } from "../runtime/fast-mode-key-animator.ts";
 import { DEFAULT_TASK_KEY_APPEARANCE, normalizeTaskKeyAppearanceSettings, type TaskKeySettings } from "../settings/task-key-settings.ts";
 import type { ModelKeySettings } from "../settings/model-key-settings.ts";
-import { loadCredentials, pairT3, record, records, saveCredentials, T3Client, type T3Credentials } from "./t3-client.ts";
+import { record, records, T3Client } from "./t3-client.ts";
+import { loadCredentials, pairT3, saveCredentials, T3PairingRequired, type T3Credentials } from "./t3-session.ts";
 import { activeThread, eligible, modelOptions, modelsFromConfig, selections, taskFeed, taskKey, thread, threadLink, threadStatus, timestamp, type T3Model, type T3Thread } from "./t3-projection.ts";
 
 interface KeyPort { id: string; setImage(image: string): Promise<void>; showAlert(): Promise<void> }
@@ -53,6 +54,8 @@ export class T3Runtime {
   #taps = new Map<string, { taskId: TaskId | null; timer: ReturnType<typeof setTimeout> }>();
   #highlighted = new Map<string, number>();
   #pairing = false;
+  #pairError = "";
+  #needsPairing = false;
   #serverAddress = "";
   #customSounds = { done: false, confirmation: false };
   readonly #options: T3RuntimeOptions;
@@ -94,7 +97,7 @@ export class T3Runtime {
   }
   #start(): void {
     if (!this.#tick) this.#tick = setInterval(() => this.#render(), 15_000);
-    if (!this.#client && !this.#connecting && !this.#retry) void this.#connect();
+    if (!this.#client && !this.#connecting && !this.#retry && !this.#needsPairing) void this.#connect();
   }
   #stopIfUnused(): void { if (!this.#registry.size && !this.#models.size && !this.#fast.size) this.shutdown(); }
   #disconnect(): void {
@@ -110,16 +113,16 @@ export class T3Runtime {
     for (const animator of this.#fast.values()) animator.dispose();
     this.#fast.clear();
   }
-  retryNow(): void { this.#disconnect(); if (this.#registry.size || this.#models.size || this.#fast.size) this.#start(); this.#render(); }
+  retryNow(): void { this.#needsPairing = false; this.#disconnect(); if (this.#registry.size || this.#models.size || this.#fast.size) this.#start(); this.#render(); }
   async pair(link: string, serverAddress?: string): Promise<void> {
     if (this.#pairing) return;
-    this.#pairing = true;
+    this.#pairing = true; this.#pairError = ""; this.#sendInspectors();
     try {
       const credentials = await pairT3(link, fetch, serverAddress);
       await saveCredentials(credentials);
       this.#threads.clear(); this.#projects.clear(); this.#catalog = []; this.#hasSnapshot = false;
       this.retryNow();
-    } catch (error) { this.#error = error instanceof Error ? error.message : "T3 pairing failed."; }
+    } catch (error) { this.#pairError = error instanceof Error ? error.message : "T3 pairing failed."; }
     finally { this.#pairing = false; this.#sendInspectors(); }
   }
   async #connect(): Promise<void> {
@@ -160,7 +163,8 @@ export class T3Runtime {
       if (generation !== this.#generation) return;
       this.#client?.close(); this.#client = null; this.#online = false;
       this.#error = error instanceof Error ? error.message : "T3 connection failed.";
-      this.#scheduleRetry();
+      this.#needsPairing = error instanceof T3PairingRequired;
+      if (!this.#needsPairing) this.#scheduleRetry();
     } finally {
       if (generation === this.#generation) { this.#connecting = false; this.#render(); }
     }
@@ -267,7 +271,7 @@ export class T3Runtime {
         customSounds: this.#customSounds, connection: { code: this.#online ? "ready" : "offline", label: this.#error || "T3 Code connected", appVersion: this.#client?.version ?? "", codexVersion: "", retrySeconds: this.#retry ? 5 : 0 },
       }).catch(() => undefined);
       void this.send({ type: "fingertip-t3-state", actionId: id, connected: this.#online,
-        configured: !!this.#serverAddress, serverAddress: this.#serverAddress, pairing: this.#pairing,
+        needsPairing: this.#needsPairing, pairingError: this.#pairError, configured: !!this.#serverAddress, serverAddress: this.#serverAddress, pairing: this.#pairing,
         message: this.#pairing ? "Connecting…" : this.#error || "T3 Code connected" }).catch(() => undefined);
     }
   }

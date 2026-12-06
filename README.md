@@ -122,23 +122,25 @@ layout or profile installation is required.
 
 Task, Model and Fast Mode keys now have an **App** selection. Existing keys
 continue to use Codex. Select **T3 Code** in General on a Task or Model key,
-create a pairing link in T3 Code's Sharing & access settings (Connections in older versions), paste it into
-**T3 pairing link**, and click **Connect all T3 keys**. For a desktop link such as
-`t3code://app/pair#token=…`, also enter the HTTP address displayed under
-**T3 Settings → Sharing & access → Version** into **T3 server address**. The port
-may vary between installations; desktop links do not contain it. HTTP pairing
-links already contain the server address. The connection is shared
-by all T3 keys across profiles and survives plugin restarts. Once configured,
-each inspector shows the shared status and server address; pairing is hidden
-behind **Change shared connection**. Additional keys only need **App → T3 Code**,
-not another pairing link. A Fast Mode key selects its app in its own inspector.
+copy a pairing link or code from T3 Code's Sharing & access settings (Connections
+in older versions), paste it into **T3 pairing link or code**, and click
+**Connect all T3 keys**. For a copied code or a hostless desktop link such as
+`t3code://app/pair#token=…`, enter the address displayed under **T3 Settings →
+Sharing & access → Version** into **T3 server address**. Direct HTTP(S) links
+and current T3 app links include the server address.
 
-Fingertip uses T3 orchestration protocol 2 over authenticated HTTP and
-WebSocket. Pairing requests `orchestration:read` and `orchestration:operate`;
-the latter enables model changes and marking threads unread. The session is
-stored in `~/.config/fingertip/t3-session.json` with owner-only file permissions,
-not in exported Stream Deck profiles. Pair again if access expires or is
-revoked, or to switch servers. Local HTTP and remote HTTPS origins are accepted.
+All T3 keys share this connection across profiles and plugin restarts.
+To switch servers, choose **Change shared connection**. Additional keys only
+need **App → T3 Code**. Fast Mode has its own app selector.
+
+Fingertip uses T3 orchestration protocol 2 over authenticated HTTP and WebSocket.
+Pairing requests `orchestration:read` and `orchestration:operate` for task
+status, model changes and marking threads unread. The session and its private
+proof key are stored in `~/.config/fingertip/t3-session.json` with owner-only
+file permissions. On hosts that support renewal, new pairings renew automatically
+during use and can reconnect within the server’s renewal window. When T3 rejects
+a session, Fingertip shows the pairing form. Local HTTP and remote HTTPS origins
+are supported.
 
 T3 task keys show pinned and active top-level threads, or just unpinned active
 threads. Archived, settled, snoozed, subagent and side-chat threads are omitted. Pinned

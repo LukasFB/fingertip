@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { activeThread, modelOptions, modelsFromConfig, taskFeed, thread, threadLink, threadStatus } from "../../src/t3/t3-projection.ts";
-import { pairT3, record, serverOrigin, T3Client } from "../../src/t3/t3-client.ts";
+import { createHash, createPublicKey, verify } from "node:crypto";
+import { pairT3, serverOrigin, T3PairingRequired } from "../../src/t3/t3-session.ts";
+import { record, T3Client } from "../../src/t3/t3-client.ts";
 import { T3Runtime, type T3RuntimeClient } from "../../src/t3/t3-runtime.ts";
 import { normalizeTaskKeySettings, taskKeySettingsNeedWriteback } from "../../src/settings/task-key-settings.ts";
 import { taskAtPositionForKey } from "../../src/runtime/task-selection.ts";
@@ -140,6 +142,7 @@ test("model options are provider scoped and unsupported old options are dropped"
 
 test("pairing exchanges a bootstrap link without redirects and requests only orchestration scopes", async () => {
   const request = (async (url, init) => {
+    if (String(url).endsWith("/.well-known/t3/environment")) return Response.json({ orchestrationProtocolVersion: 2 });
     assert.equal(url, "http://127.0.0.1:3773/oauth/token");
     assert.equal(init?.redirect, "error");
     const body = init?.body as URLSearchParams;
@@ -156,6 +159,7 @@ test("pairing exchanges a bootstrap link without redirects and requests only orc
 test("desktop pairing links use the explicit local server and never the app origin", async () => {
   let calls = 0;
   const request = (async (url, init) => {
+    if (String(url).endsWith("/.well-known/t3/environment")) return Response.json({ orchestrationProtocolVersion: 2 });
     calls++;
     assert.equal(url, "http://127.0.0.1:3774/oauth/token");
     assert.equal((init?.body as URLSearchParams).get("subject_token"), "test-only");
@@ -214,6 +218,76 @@ test("Effect RPC handles stream acknowledgements, unary success/failure and disc
   socket.close();
   await assert.rejects(pending, /disconnected/);
   assert.equal(disconnected, 1);
+});
+
+test("current T3 links and copied codes select the backend before spending a credential", async () => {
+  const origin = "http://127.0.0.1:3773";
+  const code = "ABCDEFGH2345";
+  const urls: string[] = [];
+  const request: typeof fetch = async (target, init) => {
+    urls.push(String(target));
+    if (init?.method !== "POST") return Response.json({ orchestrationProtocolVersion: 2 });
+    assert.equal((init.body as URLSearchParams).get("subject_token"), code);
+    return Response.json({ access_token: "paired", token_type: "Bearer" });
+  };
+  const hosted = "https://app.t3.codes/pair?" + new URLSearchParams({ host: origin }) + "#token=" + code;
+  const wrapped = "t3code-beta://pair?" + new URLSearchParams({ pairingUrl: hosted });
+  for (const [link, address] of [[wrapped], [hosted], [code.toLowerCase(), origin]] as const) {
+    await pairT3(link, request, address);
+  }
+  assert.deepEqual(urls, Array(3).fill([origin + "/.well-known/t3/environment", origin + "/oauth/token"]).flat());
+  await assert.rejects(pairT3(code, request), /server address/);
+  await assert.rejects(pairT3("t3code://pair?pairingUrl=file%3A%2F%2F%2Fprivate%23token%3Dtest", request), /HTTPS/);
+  assert.equal(urls.length, 6);
+});
+
+test("renewable pairing binds HTTP to the access token and the socket upgrade to its one-time ticket", async t => {
+  const origin = "http://127.0.0.1:3773";
+  const signatures = new Set<string>();
+  const check = (proof: string, method: string, url: string, token?: string) => {
+    const [header, payload, signature] = proof.split(".") as [string, string, string];
+    const { jwk } = JSON.parse(Buffer.from(header, "base64url").toString());
+    assert.equal(jwk.d, undefined);
+    const claims = JSON.parse(Buffer.from(payload, "base64url").toString());
+    assert.equal(claims.htm, method);
+    assert.equal(claims.htu, url);
+    assert.equal(claims.ath, token && createHash("sha256").update(token).digest("base64url"));
+    assert.ok(!signatures.has(claims.jti));
+    signatures.add(claims.jti);
+    assert.ok(verify("sha256", Buffer.from(header + "." + payload), {
+      key: createPublicKey({ format: "jwk", key: jwk }), dsaEncoding: "ieee-p1363",
+    }, Buffer.from(signature, "base64url")));
+  };
+  const request: typeof fetch = async (target, init) => {
+    const url = String(target);
+    const headers = new Headers(init?.headers);
+    if (url.endsWith("/oauth/token")) {
+      check(headers.get("dpop")!, "POST", url);
+      return Response.json({ access_token: "access", token_type: "DPoP", expires_in: 3600 });
+    }
+    if (headers.has("authorization")) {
+      assert.equal(headers.get("authorization"), "DPoP access");
+      check(headers.get("dpop")!, init?.method ?? "GET", url, "access");
+    }
+    return Response.json(url.endsWith("/rpc") ? { ticket: "ticket" }
+      : { environmentId: "env", orchestrationProtocolVersion: 2, capabilities: { accessTokenRenewal: true } });
+  };
+  const credentials = await pairT3(origin + "/pair#token=bootstrap", request);
+  const client = new T3Client(credentials, () => {}, request, target => {
+    const url = new URL(target);
+    check(url.searchParams.get("dpop")!, "GET", origin + "/ws", "ticket");
+    return new Socket() as unknown as WebSocket;
+  });
+  t.after(() => client.close());
+  await client.connect();
+  assert.equal(signatures.size, 4);
+  const expired = { ...credentials, dpop: { ...credentials.dpop!, expiresAt: 0 } };
+  const rejected = new T3Client(expired, () => {}, async (target, init) => {
+    assert.equal(target, origin + "/oauth/token");
+    assert.equal((init?.body as URLSearchParams).get("subject_token_type"), "urn:ietf:params:oauth:token-type:access_token");
+    return new Response(null, { status: 401 });
+  });
+  await assert.rejects(rejected.connect(), T3PairingRequired);
 });
 
 const notifier: TaskNotifier = { notify() {}, async importCustomSound() { return false; }, async customSoundAvailable() { return false; } };
@@ -467,4 +541,29 @@ test("T3 projects a large settled history once per render across keys and inspec
   assert.match(previews.get("17")!, /Task 1: Running, done/);
   receive({ kind: "thread.updated", location: "active", thread: { ...live, settledOverride: "settled" } });
   assert.match(previews.get("17")!, /No Task/);
+});
+
+test("revoked sessions open pairing and wait for an explicit retry", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
+  let attempts = 0;
+  let state: Record<string, unknown> = {};
+  const runtime = new T3Runtime(async payload => {
+    if (record(payload).type === "fingertip-t3-state") state = record(payload);
+  }, notifier, {
+    async loadCredentials() { return { origin: "http://localhost", token: "revoked" }; },
+    createClient: () => ({ environmentId: "", version: "", async connect() { attempts++; throw new T3PairingRequired(); },
+      close() {}, subscribe() {}, async rpc() {}, async http() {} }),
+  });
+  t.after(() => runtime.shutdown());
+  runtime.attachAction({ id: "key", async setImage() {}, async showAlert() {} }, normalizeTaskKeySettings({ backend: "t3" }));
+  runtime.propertyInspectorDidAppear("key");
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(state.needsPairing, true);
+  t.mock.timers.tick(30_000);
+  runtime.propertyInspectorDidAppear("key");
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(attempts, 1);
+  runtime.retryNow();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(attempts, 2);
 });
