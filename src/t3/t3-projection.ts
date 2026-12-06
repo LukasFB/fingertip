@@ -49,10 +49,10 @@ function sidebarTime(item: T3Thread): number {
     : Math.max(timestamp(item.createdAt), timestamp(item.unsettledAt),
       timestamp(item.latestRunRequestedAt), timestamp(item.latestRunCompletedAt));
 }
-export function taskFeed(threads: Iterable<T3Thread>, projects: Map<string, Record<string, unknown>>, environmentId: string, source: string): CatalogTask[] {
+export function taskFeed(threads: Iterable<T3Thread>, projects: Map<string, Record<string, unknown>>, environmentId: string, source: string, visibleProjects: ReadonlySet<string> | null = null): CatalogTask[] {
   // Side chats live inside their parent in T3, even when they are unsettled.
   // Listing them here consumes key slots before the Working shelf.
-  const items = [...threads].filter((item) => eligible(item) && record(item.lineage).sideChat !== true
+  const items = [...threads].filter((item) => (!visibleProjects || visibleProjects.has(item.projectId)) && eligible(item) && record(item.lineage).sideChat !== true
     && !item.settledAt && item.settledOverride !== "settled"
     && timestamp(item.snoozedUntil) <= Date.now());
   items.sort((a, b) => {

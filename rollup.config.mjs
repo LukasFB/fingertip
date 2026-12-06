@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { URL } from "node:url";
 import commonjs from "@rollup/plugin-commonjs";
 import nodeResolve from "@rollup/plugin-node-resolve";
 import typescript from "@rollup/plugin-typescript";
@@ -21,6 +23,11 @@ export default {
     {
       name: "emit-module-package-file",
       generateBundle() {
+        this.emitFile({
+          type: "asset",
+          fileName: "jsprismarine-LICENSE.txt",
+          source: readFileSync(new URL("./LICENSE", import.meta.resolve("@jsprismarine/leveldb/package.json")), "utf8"),
+        });
         this.emitFile({
           type: "asset",
           fileName: "package.json",

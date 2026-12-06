@@ -20,7 +20,8 @@
     "watch": "rollup -c -w"
   },
   "dependencies": {
-    "@elgato/streamdeck": "2.1.0"
+    "@elgato/streamdeck": "2.1.0",
+    "@jsprismarine/leveldb": "0.28.0"
   },
   "devDependencies": {
     "@elgato/cli": "1.7.4",

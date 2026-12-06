@@ -15,6 +15,7 @@ import { DEFAULT_TASK_KEY_APPEARANCE, normalizeTaskKeyAppearanceSettings, type T
 import type { ModelKeySettings } from "../settings/model-key-settings.ts";
 import { record, records, T3Client } from "./t3-client.ts";
 import { loadCredentials, pairT3, saveCredentials, T3PairingRequired, type T3Credentials } from "./t3-session.ts";
+import { localSidebarScopeReader, scopedProjectIds, type T3SidebarScope } from "./t3-sidebar-scope.ts";
 import { activeThread, eligible, modelOptions, modelsFromConfig, selections, taskFeed, taskKey, thread, threadLink, threadStatus, timestamp, type T3Model, type T3Thread } from "./t3-projection.ts";
 
 interface KeyPort { id: string; setImage(image: string): Promise<void>; showAlert(): Promise<void> }
@@ -23,6 +24,7 @@ interface Gesture { taskId: TaskId | null; timer: ReturnType<typeof setTimeout>;
 export type T3RuntimeClient = Pick<T3Client, "environmentId" | "version" | "connect" | "close" | "rpc" | "http" | "subscribe">;
 interface T3RuntimeOptions {
   loadCredentials(): Promise<T3Credentials | null>;
+  readSidebarScope(environmentId: string): Promise<T3SidebarScope | null>;
   createClient(credentials: T3Credentials, disconnected: () => void): T3RuntimeClient;
   openThread(url: string): Promise<unknown>;
 }
@@ -42,6 +44,9 @@ export class T3Runtime {
   #appearance = DEFAULT_TASK_KEY_APPEARANCE;
   #client: T3RuntimeClient | null = null;
   #environmentId = "offline";
+  #sidebarScope: T3SidebarScope | null = null;
+  #scopePoll: ReturnType<typeof setInterval> | null = null;
+  #scratchRoot: string | null = null;
   #hydration: ReturnType<typeof setTimeout> | null = null;
   #generation = 0;
   #connecting = false;
@@ -63,7 +68,7 @@ export class T3Runtime {
   readonly notifier: TaskNotifier;
   constructor(send: (value: JsonValue) => Promise<void>, notifier: TaskNotifier, options: Partial<T3RuntimeOptions> = {}) {
     this.send = send; this.notifier = notifier;
-    this.#options = { loadCredentials, createClient: (credentials, disconnected) => new T3Client(credentials, disconnected),
+    this.#options = { loadCredentials, readSidebarScope: localSidebarScopeReader(), createClient: (credentials, disconnected) => new T3Client(credentials, disconnected),
       openThread: (url) => promisify(execFile)("/usr/bin/open", [url]), ...options };
   }
   updateAppearance(value: unknown): void { this.#appearance = normalizeTaskKeyAppearanceSettings(value); this.#render(); }
@@ -100,7 +105,12 @@ export class T3Runtime {
     if (!this.#client && !this.#connecting && !this.#retry && !this.#needsPairing) void this.#connect();
   }
   #stopIfUnused(): void { if (!this.#registry.size && !this.#models.size && !this.#fast.size) this.shutdown(); }
+  #stopScopePoll(): void {
+    if (this.#scopePoll) clearInterval(this.#scopePoll);
+    this.#scopePoll = null;
+  }
   #disconnect(): void {
+    this.#stopScopePoll();
     if (this.#hydration) clearTimeout(this.#hydration); this.#hydration = null;
     ++this.#generation; this.#connecting = false; this.#online = false;
     this.#client?.close(); this.#client = null;
@@ -136,16 +146,34 @@ export class T3Runtime {
       const client = this.#options.createClient(credentials, () => {
         if (this.#client !== client) return;
         if (this.#hydration) clearTimeout(this.#hydration); this.#hydration = null;
+        this.#stopScopePoll();
         this.#client = null; this.#online = false; this.#error = "T3 disconnected. Reconnecting…";
         this.#scheduleRetry(); this.#render();
       });
       this.#client = client;
       await client.connect();
       if (generation !== this.#generation || this.#client !== client) { client.close(); return; }
+      if (this.#environmentId !== client.environmentId) { this.#sidebarScope = null; this.#scratchRoot = null; }
       this.#environmentId = client.environmentId;
+      let readingScope = false;
+      const refreshScope = async () => {
+        if (readingScope) return;
+        readingScope = true;
+        try {
+          const scope = await this.#options.readSidebarScope(client.environmentId);
+          if (client === this.#client && scope !== this.#sidebarScope) {
+            this.#sidebarScope = scope; this.#render();
+          }
+        } catch { /* A concurrent profile write can be retried on the next poll. */ }
+        finally { readingScope = false; }
+      };
+      await refreshScope();
+      if (this.#client !== client) return;
+      this.#stopScopePoll();
+      this.#scopePoll = setInterval(() => { void refreshScope(); }, 3_000);
       this.#hydration = setTimeout(() => {
         if (this.#client !== client) return;
-        client.close(); this.#client = null; this.#online = false;
+        this.#stopScopePoll(); client.close(); this.#client = null; this.#online = false;
         this.#error = "T3 snapshot timed out. Reconnecting…"; this.#scheduleRetry(); this.#render();
       }, 10_000);
       // Always resubscribe from a full snapshot: no stale sequence or deleted thread survives reconnect.
@@ -161,7 +189,7 @@ export class T3Runtime {
       await this.refreshModelCatalog();
     } catch (error) {
       if (generation !== this.#generation) return;
-      this.#client?.close(); this.#client = null; this.#online = false;
+      this.#stopScopePoll(); this.#client?.close(); this.#client = null; this.#online = false;
       this.#error = error instanceof Error ? error.message : "T3 connection failed.";
       this.#needsPairing = error instanceof T3PairingRequired;
       if (!this.#needsPairing) this.#scheduleRetry();
@@ -177,10 +205,16 @@ export class T3Runtime {
   #accept(value: unknown): void {
     const event = record(value);
     if (event.kind === "snapshot") {
-      // T3 also sends repository-identity enrichment snapshots with no threads.
-      // They contain no fields used by our renderer and are not authoritative.
-      if (event.resolvedRepositoryIdentityRoots !== undefined) return;
       const snapshot = record(event.snapshot);
+      if (event.resolvedRepositoryIdentityRoots !== undefined) {
+        // Enrichment updates a subset of projects, never the authoritative thread list.
+        for (const project of records(snapshot.projects)) {
+          const previous = this.#projects.get(String(project.id));
+          if (previous && "repositoryIdentity" in project) previous.repositoryIdentity = project.repositoryIdentity;
+        }
+        if (this.#sidebarScope) this.#render();
+        return;
+      }
       if (!Array.isArray(snapshot.threads) || !Array.isArray(snapshot.projects)) throw new Error("Invalid T3 snapshot.");
       this.#threads = new Map(snapshot.threads.map((value) => { const item = thread(value); return [item.id, item]; }));
       this.#projects = new Map(records(snapshot.projects).map((item) => [String(item.id), item]));
@@ -214,7 +248,8 @@ export class T3Runtime {
     // Share the full-history projection across every key and inspector until
     // the next render. Settled history must not be scanned once per key.
     if (!this.#projection) {
-      const feed = taskFeed(this.#threads.values(), this.#projects, environment, "pinned-projects");
+      const visible = scopedProjectIds(this.#sidebarScope, this.#projects, environment, this.#scratchRoot);
+      const feed = taskFeed(this.#threads.values(), this.#projects, environment, "pinned-projects", visible);
       const listed = new Set(feed.map((item) => item.id));
       const live = new Map<TaskId, { freshness: "fresh" | "stale"; status: ReturnType<typeof threadStatus> }>();
       const goals = new Map<TaskId, boolean>();
@@ -319,7 +354,11 @@ export class T3Runtime {
     const client = this.#client; if (!client) return;
     try {
       const config = await client.rpc("server.getConfig", {});
-      if (client === this.#client) { this.#catalog = modelsFromConfig(config); this.#render(); }
+      if (client === this.#client) {
+        const scratchRoot = record(config).scratchWorkspaceRoot;
+        this.#scratchRoot = typeof scratchRoot === "string" ? scratchRoot : null;
+        this.#catalog = modelsFromConfig(config); this.#render();
+      }
     } catch { if (client === this.#client) { this.#catalog = []; this.#error = "Could not load T3 models. Check access or reconnect."; this.#render(); } }
   }
   async #setSelection(item: T3Thread, model: T3Model, options: { id: string; value: string | boolean }[]): Promise<boolean> {

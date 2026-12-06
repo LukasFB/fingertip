@@ -567,3 +567,42 @@ test("revoked sessions open pairing and wait for an explicit retry", async t => 
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(attempts, 2);
 });
+
+test("changing the desktop project filter renumbers keys during a live connection", async t => {
+  t.mock.timers.enable({ apis: ["setInterval"] });
+  const selected = { keys: ["env:/visible"], mode: "separate", overrides: {} };
+  let scope: typeof selected | null = selected;
+  let connections = 0;
+  const images = new Map<string, string>();
+  const runtime = new T3Runtime(async () => {}, notifier, {
+    async loadCredentials() { return { origin: "http://localhost", token: "test" }; },
+    async readSidebarScope() { return scope; },
+    createClient: () => ({ environmentId: "env", version: "", async connect() { connections++; }, close() {},
+      subscribe(tag, _payload, receive) {
+        if (tag === "orchestration.subscribeShell") receive({ kind: "snapshot", snapshot: {
+          projects: [{ id: "show", workspaceRoot: "/visible" }, { id: "hide", workspaceRoot: "/hidden" }],
+          threads: [shell("Krönner", { projectId: "hide", pinnedAt: newer }), shell("Visible", { projectId: "show" })],
+        } });
+      }, async http() {}, async rpc() { return config; } }),
+  });
+  t.after(() => runtime.shutdown());
+  for (const pos of [1, 2]) {
+    const id = String(pos);
+    runtime.attachAction({ id, async setImage(image) { images.set(id, decodeURIComponent(image)); }, async showAlert() {} },
+      normalizeTaskKeySettings({ backend: "t3", taskPosition: pos }));
+  }
+  await new Promise(resolve => setImmediate(resolve));
+  assert.match(images.get("1")!, /Task 1: Visible/);
+  assert.match(images.get("2")!, /No Task/);
+  scope = null;
+  t.mock.timers.tick(3_000);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.match(images.get("1")!, /Task 1: Krönner/);
+  assert.match(images.get("2")!, /Task 2: Visible/);
+  scope = selected;
+  t.mock.timers.tick(3_000);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.match(images.get("1")!, /Task 1: Visible/);
+  assert.match(images.get("2")!, /No Task/);
+  assert.equal(connections, 1);
+});
