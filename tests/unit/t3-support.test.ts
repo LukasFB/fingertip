@@ -191,7 +191,7 @@ test("Effect RPC handles stream acknowledgements, unary success/failure and disc
     assert.equal(record(init?.headers).Authorization, "Bearer private-test-session");
     if (String(url).includes("/api/orchestration/")) assert.equal(record(init?.headers)["x-t3-orchestration-protocol"], "2");
     return Response.json(String(url).endsWith("/rpc") ? { ticket: "short-ticket" }
-      : { environmentId: "env", orchestrationProtocolVersion: 2 });
+      : { environmentId: "env", orchestrationProtocolVersion: 2, capabilities: { shellThreadFamilies: true } });
   }) as typeof fetch;
   const client = new T3Client({ origin: "http://127.0.0.1:3773", token: "private-test-session" }, () => { disconnected++; }, request, (url) => {
     assert.equal(new URL(url).searchParams.get("wsTicket"), "short-ticket");
@@ -201,6 +201,7 @@ test("Effect RPC handles stream acknowledgements, unary success/failure and disc
   });
   t.after(() => client.close());
   await client.connect();
+  assert.equal(client.shellThreadFamilies, true);
   await client.http("/api/orchestration/threads/test/bounded");
   const values: unknown[] = [];
   client.subscribe("orchestration.subscribeShell", {}, (value) => values.push(value));
@@ -491,6 +492,66 @@ test("T3 prioritization exposes running threads beyond seven keys while preservi
     const pins = taskSource === "tasks" ? [] : ["pin-1", "pin-2"];
     assert.deepEqual(titles(false), titles(true), "T3 always prioritizes active and unread threads");
     assert.deepEqual(titles(true), [...pins, "unread", "goal", "running", ...Array.from({ length: 8 }, (_, i) => `read-${i}`)]);
+  }
+});
+
+test("T3 drops subagents at intake but keeps settled threads and regular forks", async t => {
+  for (const supported of [false, true]) {
+    let receive!: (event: unknown) => void;
+    let subscription: unknown;
+    let active: unknown;
+    let previews = 0;
+    let preview = "";
+    const runtime = new T3Runtime(async value => {
+      const state = record(value);
+      if (state.type === "fingertip-model-state") active = state.activeThreadId;
+      if (state.type === "fingertip-state") {
+        previews++;
+        preview = decodeURIComponent(String(state.preview));
+      }
+    }, notifier, {
+      async loadCredentials() { return { origin: "http://localhost", token: "test" }; },
+      async readSidebarScope() { return null; },
+      createClient: () => ({
+        environmentId: "env", version: "", shellThreadFamilies: supported, async connect() {}, close() {},
+        async rpc() { return config; }, async http() { return {}; },
+        subscribe(tag, options, listener) {
+          if (tag === "orchestration.subscribeShell") { subscription = options; receive = listener; }
+        },
+      }),
+    });
+    t.after(() => runtime.shutdown());
+    runtime.attachAction({ id: "task", async setImage() {}, async showAlert() {} }, normalizeTaskKeySettings({ backend: "t3" }));
+    runtime.propertyInspectorDidAppear("task");
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(subscription, supported ? { omitIdleSubagents: true } : {});
+    const child = shell("child", { status: "running", lineage: { relationshipToParent: "subagent" } });
+    const settled = shell("settled", { settledAt: newer, lastVisitedAt: newer });
+    const fork = shell("fork", { lineage: { relationshipToParent: "fork" } });
+    let childReads = 0;
+    let visitedReads = 0;
+    Object.defineProperty(child, "id", { get() { childReads++; return "child"; } });
+    Object.defineProperty(settled, "lastVisitedAt", { get() { visitedReads++; return newer; } });
+    receive({ kind: "snapshot", snapshot: { threads: [child, settled, fork], projects: [] } });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.match(preview, /Task 1: fork, done/);
+    assert.equal(visitedReads, 0, "task-only layouts need no Fast Mode lookup");
+    const before = previews;
+    receive({ kind: "thread.updated", location: "active", thread: child });
+    receive({ kind: "thread.removed", threadId: "child" });
+    assert.equal(previews, before, "ignored child events never trigger a render");
+    receive({ kind: "thread.updated", location: "active", thread: child });
+    childReads = 0;
+    runtime.attachModelKeyAction({ id: "model", async setImage() {}, async showAlert() {} },
+      normalizeModelKeySettings({ backend: "t3" }));
+    runtime.modelPropertyInspectorDidAppear("model");
+    assert.equal(active, "settled", "the most recently visited regular thread remains selectable");
+    assert.equal(childReads, 0, "no retained subagent in subsequent projections");
+    receive({ kind: "thread.updated", location: "active", thread: { ...child, id: "fork" } });
+    assert.match(preview, /No Task/, "reclassified children evict a previously visible row");
+    receive({ kind: "thread.updated", location: "active", thread: shell("settled") });
+    assert.match(preview, /Task 1: settled, done/);
+    runtime.shutdown();
   }
 });
 

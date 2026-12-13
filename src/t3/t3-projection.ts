@@ -12,8 +12,11 @@ export function thread(value: unknown): T3Thread {
   return item as T3Thread;
 }
 export function timestamp(value: unknown): number { return typeof value === "string" ? Date.parse(value) || 0 : 0; }
+export function isSubagent(item: T3Thread): boolean {
+  return record(item.lineage).relationshipToParent === "subagent";
+}
 export function eligible(item: T3Thread): boolean {
-  return !item.deletedAt && !item.archivedAt && record(item.lineage).relationshipToParent !== "subagent";
+  return !item.deletedAt && !item.archivedAt && !isSubagent(item);
 }
 export function activeThread(threads: Iterable<T3Thread>): T3Thread | null {
   return [...threads].filter((item) => eligible(item) && timestamp(item.lastVisitedAt) > 0)

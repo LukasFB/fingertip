@@ -16,12 +16,13 @@ import type { ModelKeySettings } from "../settings/model-key-settings.ts";
 import { record, records, T3Client } from "./t3-client.ts";
 import { loadCredentials, pairT3, saveCredentials, T3PairingRequired, type T3Credentials } from "./t3-session.ts";
 import { localSidebarScopeReader, scopedProjectIds, type T3SidebarScope } from "./t3-sidebar-scope.ts";
-import { activeThread, eligible, modelOptions, modelsFromConfig, selections, taskFeed, taskKey, thread, threadLink, threadStatus, timestamp, type T3Model, type T3Thread } from "./t3-projection.ts";
+import { activeThread, eligible, isSubagent, modelOptions, modelsFromConfig, selections, taskFeed, taskKey, thread, threadLink, threadStatus, timestamp, type T3Model, type T3Thread } from "./t3-projection.ts";
 
 interface KeyPort { id: string; setImage(image: string): Promise<void>; showAlert(): Promise<void> }
 interface ModelEntry { action: KeyPort; settings: ModelKeySettings; image: string; tail: Promise<unknown> }
 interface Gesture { taskId: TaskId | null; timer: ReturnType<typeof setTimeout>; held: boolean; double: boolean }
-export type T3RuntimeClient = Pick<T3Client, "environmentId" | "version" | "connect" | "close" | "rpc" | "http" | "subscribe">;
+export type T3RuntimeClient = Pick<T3Client, "environmentId" | "version" | "connect" | "close" | "rpc" | "http" | "subscribe">
+  & { readonly shellThreadFamilies?: boolean };
 interface T3RuntimeOptions {
   loadCredentials(): Promise<T3Credentials | null>;
   readSidebarScope(environmentId: string): Promise<T3SidebarScope | null>;
@@ -177,7 +178,8 @@ export class T3Runtime {
         this.#error = "T3 snapshot timed out. Reconnecting…"; this.#scheduleRetry(); this.#render();
       }, 10_000);
       // Always resubscribe from a full snapshot: no stale sequence or deleted thread survives reconnect.
-      client.subscribe("orchestration.subscribeShell", {}, (value) => {
+      const shellOptions = client.shellThreadFamilies ? { omitIdleSubagents: true } : {};
+      client.subscribe("orchestration.subscribeShell", shellOptions, (value) => {
         if (this.#client === client) this.#accept(value);
       });
       client.subscribe("subscribeServerConfig", {}, (value) => {
@@ -216,17 +218,29 @@ export class T3Runtime {
         return;
       }
       if (!Array.isArray(snapshot.threads) || !Array.isArray(snapshot.projects)) throw new Error("Invalid T3 snapshot.");
-      this.#threads = new Map(snapshot.threads.map((value) => { const item = thread(value); return [item.id, item]; }));
+      // Older servers send all children. Newer ones still send live subagents.
+      // Keep regular threads regardless of settlement for model selection and later updates.
+      const threads = new Map<string, T3Thread>();
+      for (const value of snapshot.threads) {
+        const item = thread(value);
+        if (!isSubagent(item)) threads.set(item.id, item);
+      }
+      this.#threads = threads;
       this.#projects = new Map(records(snapshot.projects).map((item) => [String(item.id), item]));
       if (this.#hydration) clearTimeout(this.#hydration); this.#hydration = null;
       this.#hasSnapshot = true; this.#online = true; this.#error = "";
     } else if (event.kind === "thread.updated") {
       const item = thread(event.thread);
-      const previous = this.#threads.get(item.id);
-      if (event.location === "archive" || item.deletedAt) this.#threads.delete(item.id);
-      else { this.#threads.set(item.id, item); this.#notify(previous, item); }
-    } else if (event.kind === "thread.removed") this.#threads.delete(String(event.threadId));
-    else if (event.kind === "project.updated") { const item = record(event.project); this.#projects.set(String(item.id), item); }
+      if (event.location === "archive" || item.deletedAt || isSubagent(item)) {
+        if (!this.#threads.delete(item.id)) return;
+      } else {
+        const previous = this.#threads.get(item.id);
+        this.#threads.set(item.id, item);
+        this.#notify(previous, item);
+      }
+    } else if (event.kind === "thread.removed") {
+      if (!this.#threads.delete(String(event.threadId))) return;
+    } else if (event.kind === "project.updated") { const item = record(event.project); this.#projects.set(String(item.id), item); }
     else if (event.kind === "project.removed") this.#projects.delete(String(event.projectId));
     this.#render();
   }
@@ -291,9 +305,11 @@ export class T3Runtime {
           .catch(() => { entry.image = ""; });
       }
     }
-    const fast = this.#fastOption();
-    const state = fast ? fast.enabled ? "fast" : "standard" : "unknown";
-    for (const animator of this.#fast.values()) animator.render({ state, offline: !this.#online, signature: `${state}:${this.#online}` });
+    if (this.#fast.size) {
+      const fast = this.#fastOption();
+      const state = fast ? fast.enabled ? "fast" : "standard" : "unknown";
+      for (const animator of this.#fast.values()) animator.render({ state, offline: !this.#online, signature: `${state}:${this.#online}` });
+    }
     this.#sendInspectors();
   }
   #sendInspectors(): void {

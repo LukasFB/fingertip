@@ -22,6 +22,7 @@ export class T3Client {
   #generation = 0;
   environmentId = "";
   version = "";
+  shellThreadFamilies = false;
   #credentials: T3Credentials;
   #renewal: Promise<void> | null = null;
   readonly onDisconnect: () => void;
@@ -64,6 +65,7 @@ export class T3Client {
     }
     this.environmentId = descriptor.environmentId;
     this.version = String(descriptor.serverVersion ?? "");
+    this.shellThreadFamilies = record(descriptor.capabilities).shellThreadFamilies === true;
     const ticket = record(await this.http("/api/auth/websocket-ticket/rpc", "POST"));
     if (typeof ticket.ticket !== "string") throw new Error("Invalid T3 WebSocket ticket.");
     if (generation !== this.#generation) throw new Error("Connection cancelled.");
