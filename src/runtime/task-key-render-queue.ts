@@ -84,6 +84,7 @@ function renderModel(snapshot: KeySnapshot, animation?: KeyAnimationEffect): Key
       colors: taskKeyColors(snapshot.appearance),
       title: snapshot.title,
       ...(snapshot.projectLabel === undefined ? {} : { projectLabel: snapshot.projectLabel }),
+      ...(snapshot.projectColor === undefined ? {} : { projectColor: snapshot.projectColor }),
       status: snapshot.status,
       activityLabel: snapshot.activityLabel,
       ...(snapshot.taskChangeStats === undefined ? {} : { taskChangeStats: snapshot.taskChangeStats }),

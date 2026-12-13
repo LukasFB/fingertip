@@ -28,6 +28,7 @@ export interface KeyRenderModel {
   readonly projectColorOpacity?: number;
   readonly title?: string;
   readonly projectLabel?: string;
+  readonly projectColor?: string;
   readonly status?: TaskStatus | null;
   readonly activityLabel?: string;
   readonly taskChangeStats?: TaskChangeStats;
@@ -104,10 +105,8 @@ function contrastRatio(background: string, foreground: string): number {
   return (lighter + 0.05) / (darker + 0.05);
 }
 
-function bestContrastForeground(background: string): string {
-  return contrastRatio(background, LIGHT_FOREGROUND) >= contrastRatio(background, DARK_FOREGROUND)
-    ? LIGHT_FOREGROUND
-    : DARK_FOREGROUND;
+function bestContrastForeground(background: string, light: string, dark: string): string {
+  return contrastRatio(background, light) >= contrastRatio(background, dark) ? light : dark;
 }
 
 function hueToRgb(p: number, q: number, t: number): number {
@@ -247,13 +246,7 @@ export function renderKeySvg(model: KeyRenderModel): string {
     : model.kind === "empty" ? "empty" : "unknown";
   const colors = model.colors ?? DEFAULT_TASK_KEY_COLORS;
   const accent = status === "empty" || status === "unknown" ? KEY_PALETTE[status] : colors[status];
-  const source = Number.parseInt(accent.slice(1), 16);
-  const linearChannel = (shift: number): number => {
-    const channel = ((source >> shift) & 255) / 255;
-    return channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4;
-  };
-  const luminance = 0.2126 * linearChannel(16) + 0.7152 * linearChannel(8) + 0.0722 * linearChannel(0);
-  const isDark = luminance < 0.42;
+  const isDark = relativeLuminance(accent) < 0.42;
   const title = model.kind === "empty" ? "No Task"
     : model.kind === "loading" ? "Loading…"
       : model.kind === "unavailable" ? "Offline"
@@ -265,13 +258,13 @@ export function renderKeySvg(model: KeyRenderModel): string {
   const projectTextBaseline = projectBarPadding + projectFont * 0.95;
   const titleLines = wrapKeyText(title, 124 / font, hasProject ? 3 : 4);
   const projectLines = hasProject ? wrapKeyText(projectLabel, 124 / projectFont, 1) : [];
-  const foreground = bestContrastForeground(accent);
+  const foreground = bestContrastForeground(accent, LIGHT_FOREGROUND, DARK_FOREGROUND);
   const statusProjectBar = mix(accent, "#000000", 0.28);
   const projectColorAmount = normalizeInteger(model.projectColorOpacity, 0, 100, 60) / 100;
   const projectBar = hasProject && model.projectColorEnabled === true
-    ? mixColors(statusProjectBar, deterministicProjectColor(projectLabel), projectColorAmount)
+    ? mixColors(statusProjectBar, model.projectColor ?? deterministicProjectColor(projectLabel), projectColorAmount)
     : statusProjectBar;
-  const projectForeground = bestContrastForeground(projectBar);
+  const projectForeground = bestContrastForeground(projectBar, "#ffffff", "#000000");
   const taskChangeFooterBar = mix(accent, "#000000", 0.72);
   const animation = model.animation;
   const animationIntensity = normalizeIntensity(animation?.intensity);

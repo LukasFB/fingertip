@@ -28,6 +28,7 @@ export interface TaskKeySnapshot {
   readonly taskId: TaskId;
   readonly title: string;
   readonly projectLabel?: string;
+  readonly projectColor?: string;
   readonly status: TaskStatus | null;
   readonly activityLabel: string;
   readonly taskChangeStats?: TaskChangeStats;
@@ -130,6 +131,7 @@ export function createKeySnapshot(input: KeySnapshotInput): KeySnapshot {
     taskId: id,
     title: task.title,
     project: task.projectLabel,
+    projectColor: task.projectColor,
     status: presentation.status,
     freshness: live.freshness,
     activityLabel,
@@ -146,6 +148,7 @@ export function createKeySnapshot(input: KeySnapshotInput): KeySnapshot {
     appearance: input.appearance,
     taskId: id,
     title: task.title,
+    ...(task.projectColor === undefined ? {} : { projectColor: task.projectColor }),
     status: presentation.status,
     activityLabel,
     ...(taskChangeStats === undefined ? {} : { taskChangeStats }),

@@ -3,6 +3,7 @@ import type { CatalogTask } from "../catalog/task-feed.ts";
 import type { ModelCatalogEntry } from "../models/model-catalog.ts";
 import type { TaskStatus } from "../status/task-status-projector.ts";
 import { record, records } from "./t3-client.ts";
+import { t3ProjectColor } from "./t3-project-color.ts";
 
 export interface T3Thread extends Record<string, unknown> { id: string; title: string; projectId: string }
 export function thread(value: unknown): T3Thread {
@@ -71,13 +72,18 @@ export function taskFeed(threads: Iterable<T3Thread>, projects: Map<string, Reco
     return Number(inWorkingShelf(a)) - Number(inWorkingShelf(b)) || sidebarTime(b) - sidebarTime(a)
       || a.id.localeCompare(b.id);
   });
-  return items.filter((item) => source !== "tasks" || !item.pinnedAt).map((item) => ({
-    id: taskKey(environmentId, item.id), title: item.title, createdAt: timestamp(item.createdAt),
-    activityAt: timestamp(item.latestRunCompletedAt ?? item.latestRunStartedAt ?? item.updatedAt),
-    source: source === "tasks" ? "tasks" : "pinned-projects",
-    ...(item.pinnedAt ? { pinned: true as const } : {}),
-    projectLabel: String(projects.get(item.projectId)?.title ?? projects.get(item.projectId)?.name ?? "T3 Code"),
-  }));
+  return items.filter((item) => source !== "tasks" || !item.pinnedAt).map((item) => {
+    const project = projects.get(item.projectId);
+    const projectColor = t3ProjectColor(project);
+    return {
+      id: taskKey(environmentId, item.id), title: item.title, createdAt: timestamp(item.createdAt),
+      activityAt: timestamp(item.latestRunCompletedAt ?? item.latestRunStartedAt ?? item.updatedAt),
+      source: source === "tasks" ? "tasks" : "pinned-projects",
+      ...(item.pinnedAt ? { pinned: true as const } : {}),
+      projectLabel: String(project?.title ?? project?.name ?? "T3 Code"),
+      ...(projectColor === undefined ? {} : { projectColor }),
+    };
+  });
 }
 export function selections(value: unknown): { id: string; value: string | boolean }[] {
   if (Array.isArray(value)) return records(value).filter((item) => typeof item.id === "string"

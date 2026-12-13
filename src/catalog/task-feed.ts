@@ -11,6 +11,7 @@ export interface CatalogTask {
   readonly source: CatalogTaskSource;
   readonly pinned?: true;
   readonly projectLabel?: string;
+  readonly projectColor?: string;
 }
 
 function boundedProjectLabel(value: string): string {

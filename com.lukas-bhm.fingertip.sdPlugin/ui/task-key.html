@@ -160,7 +160,7 @@
         <input id="project-color-opacity" type="range" min="0" max="100" step="1" value="60">
         <span id="project-color-opacity-value" class="value">60%</span>
       </div>
-      <div class="helper">0% keeps the status color; 100% uses the project color.</div>
+      <div class="helper" id="project-color-help">0% keeps the status color. 100% uses the project color.</div>
     </div>
   </div>
   <div class="item" data-tab="appearance" hidden>
@@ -420,6 +420,9 @@
       }
       borderEnabled.checked = settings.borderEnabled;
       projectColorEnabled.checked = settings.projectColorEnabled;
+      document.querySelector("#project-color-help").textContent = settings.backend === "t3"
+        ? "0% keeps the status color. 100% matches the swatch in T3’s icon picker when available."
+        : "0% keeps the status color. 100% uses the project color.";
       projectColorOpacity.value = String(settings.projectColorOpacity);
       projectColorOpacityValue.textContent = `${settings.projectColorOpacity}%`;
       gitDiffStats.checked = settings.showGitDiffStats;

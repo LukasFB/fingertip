@@ -13,9 +13,9 @@ Choose the app per key; one T3 pairing is shared by every T3 key.
 - Live keys for Idle, Working, Done, Waiting, and Approval Required states.
 - Animated working and transition feedback, with configurable shared state
   colors, typography, alignment, and borders.
-- Project-colored title bars with deterministic shades per project, adjustable
-  opacity for blending with the current status color, and automatic
-  contrast-aware black or white text.
+- Project bars use T3 icon colors or a consistent shade based on the project
+  name. Adjust the opacity to blend with the status color. The label uses
+  whichever gives better contrast on the resulting bar, black or white.
 - Project bars scale with the project-name font and keep the title vertically
   centered with balanced padding.
 - Separate `Pinned + Projects` and `Tasks` sources that follow ChatGPT's
@@ -82,8 +82,7 @@ Add or select an **Agent Task** key in Stream Deck and choose its app:
   optional thread ordering moves active and unread Threads to the top while
   keeping pinned threads unchanged.
 - **Appearance** controls shared key colors, fonts, alignment, borders,
-  deterministic project bar colors, project-color opacity, and line-change
-  statistics.
+  project bar colors, project-color opacity, and line-change statistics.
 - **Notif.** configures Done and Approval Required notifications independently.
   Audio and Both modes expose the sound source, system preset or custom-file
   picker, test-play control, volume, repeat count, and repeat delay.
@@ -156,6 +155,12 @@ open the thread, double press to highlight it, and hold to mark it unread.
 Status colors, animations, project labels, Goal badges and notifications use
 the existing shared appearance settings. Queue and Git-diff badges currently
 remain Codex-only, and their controls are disabled while configuring a T3 key.
+
+Enable **Appearance → Color by project** and set **Project Color Opacity** to
+**100%** to match the swatches in T3's project icon picker. Fingertip follows color
+changes for custom icons and monograms and uses T3's palette for automatic
+monograms. Emoji, image icons and unrecognized colors use Fingertip's
+name-based color.
 
 Model and Fast Mode keys target the eligible thread with the greatest
 `lastVisitedAt`. This deliberately assumes one window; multi-window focus

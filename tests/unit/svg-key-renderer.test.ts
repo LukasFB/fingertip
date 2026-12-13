@@ -335,7 +335,7 @@ test("project bar colors are deterministic and can be mixed back into the status
     offlineWarning: false,
   });
   assert.equal(statusOnly.includes('height="22" fill="#7099b7"'), true);
-  assert.equal(statusOnly.includes('font-size="16" font-weight="650" fill="#10141b">Fingertip</text>'), true);
+  assert.equal(statusOnly.includes('font-size="16" font-weight="650" fill="#000000">Fingertip</text>'), true);
 
   const projectOnly = renderKeySvg({
     kind: "task",
@@ -352,7 +352,29 @@ test("project bar colors are deterministic and can be mixed back into the status
   assert.equal(projectOnly.includes(`height="22" fill="${projectColor}"`), true);
   assert.equal(projectOnly.includes(`stroke="${projectColor}"`), false);
   assert.equal(projectOnly.includes('stroke="#7099b7"'), true);
-  assert.equal(projectOnly.includes('font-size="16" font-weight="650" fill="#f7f9fc">Fingertip</text>'), true);
+  assert.equal(projectOnly.includes('font-size="16" font-weight="650" fill="#ffffff">Fingertip</text>'), true);
+});
+
+test("the project label uses black or white according to the final blended bar color", () => {
+  const model = {
+    kind: "task" as const, taskPosition: 1, titleFontSize: 10, projectFontSize: 8,
+    projectLabel: "Project", projectColor: "#ff6900", projectColorEnabled: true,
+    status: "idle" as const, offlineWarning: false,
+  };
+  const full = renderKeySvg({ ...model, projectColorOpacity: 100 });
+  assert.match(full, /height="22" fill="#ff6900"/);
+  assert.match(full, /fill="#000000">Project<\/text>/);
+  const blended = renderKeySvg({ ...model, projectColorOpacity: 60 });
+  assert.match(blended, /height="22" fill="#9b4103"/);
+  assert.match(blended, /fill="#ffffff">Project<\/text>/);
+  assert.equal(renderKeySvg({ ...model, projectColorEnabled: false, projectColorOpacity: 100 }),
+    renderKeySvg({ ...model, projectColorOpacity: 0 }));
+
+  // Adjacent gray levels on either side of the equal-contrast point.
+  for (const [projectColor, text] of [["#757575", "#ffffff"], ["#767676", "#000000"]] as const) {
+    const svg = renderKeySvg({ ...model, projectColor, projectColorOpacity: 100 });
+    assert.ok(svg.includes(`fill="${text}">Project</text>`));
+  }
 });
 
 test("project bar stays above the active working animation for reliable contrast", () => {
@@ -374,7 +396,7 @@ test("project bar stays above the active working animation for reliable contrast
   assert.ok(workingAnimationIndex >= 0);
   assert.ok(projectBar);
   assert.ok(svg.indexOf(`height="22" fill="${projectBar}"`) > workingAnimationIndex);
-  assert.equal(svg.includes('font-size="16" font-weight="650" fill="#f7f9fc">fingertip</text>'), true);
+  assert.equal(svg.includes('font-size="16" font-weight="650" fill="#ffffff">fingertip</text>'), true);
 });
 
 test("thread title lines share the free space between the project and footer bars", () => {

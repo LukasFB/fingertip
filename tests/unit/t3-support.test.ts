@@ -82,6 +82,17 @@ test("T3 feed keeps opaque thread IDs, encodes navigation and filters hidden thr
   assert.equal(threadLink("environment", "thread:a/b"), "t3code://threads/environment/thread%3Aa%2Fb");
 });
 
+test("T3 uses its automatic monogram palette and ignores icons without a known color", () => {
+  const color = (project: Record<string, unknown>) => taskFeed([shell("task")],
+    new Map([["project", project]]), "env", "tasks")[0]?.projectColor;
+  assert.equal(color({ title: "Demo", projectIcon: null }), "#8e51ff");
+  assert.equal(color({ title: "  ＤＥＭＯ  ", projectIcon: null }), "#8e51ff");
+  assert.equal(color({ title: "Demo", projectIcon: null, faviconPath: "icon.png" }), undefined);
+  assert.equal(color({ title: "Demo", projectIcon: { kind: "emoji", emoji: "🌊" } }), undefined);
+  assert.equal(color({ title: "Demo", projectIcon: { kind: "lucide", name: "bot", color: "unknown" } }), undefined);
+  assert.equal(color({ title: "Demo", projectIcon: { kind: "monogram", text: "D", color: "#123456" } }), undefined);
+});
+
 test("T3 settings round trip without writeback loops and Codex defaults remain unchanged", () => {
   const settings = normalizeTaskKeySettings({ backend: "t3" });
   assert.equal(settings.backend, "t3");
@@ -292,6 +303,42 @@ test("renewable pairing binds HTTP to the access token and the socket upgrade to
 });
 
 const notifier: TaskNotifier = { notify() {}, async importCustomSound() { return false; }, async customSoundAvailable() { return false; } };
+test("T3 project icon changes repaint the same task on the key and in the inspector", async t => {
+  let receive!: (event: unknown) => void;
+  let image = "";
+  let preview = "";
+  const runtime = new T3Runtime(async value => {
+    const state = record(value);
+    if (state.type === "fingertip-state") preview = String(state.preview);
+  }, notifier, {
+    async loadCredentials() { return { origin: "http://localhost", token: "test" }; },
+    async readSidebarScope() { return null; },
+    createClient: () => ({
+      environmentId: "env", version: "", async connect() {}, close() {},
+      async rpc() { return config; }, async http() { return {}; },
+      subscribe(tag, _payload, listener) { if (tag === "orchestration.subscribeShell") receive = listener; },
+    }),
+  });
+  t.after(() => runtime.shutdown());
+  runtime.updateAppearance({ projectColorEnabled: true, projectColorOpacity: 100 });
+  runtime.attachAction({ id: "key", async setImage(value) { image = value; }, async showAlert() {} },
+    normalizeTaskKeySettings({ backend: "t3", taskSource: "tasks" }));
+  runtime.propertyInspectorDidAppear("key");
+  await new Promise(resolve => setImmediate(resolve));
+
+  const project = { id: "project", title: "Demo", projectIcon: { kind: "monogram", text: "D", color: "orange" } };
+  receive({ kind: "snapshot", snapshot: { threads: [shell("task", { lastVisitedAt: newer })], projects: [project] } });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.match(decodeURIComponent(image), /height="22" fill="#ff6900"/);
+  assert.equal(preview, image);
+
+  receive({ kind: "project.updated", project: { ...project, projectIcon: { kind: "lucide", name: "bot", color: "rose" } } });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.match(decodeURIComponent(image), /height="22" fill="#ff2056"/);
+  assert.match(decodeURIComponent(image), /fill="#000000">Demo<\/text>/);
+  assert.equal(preview, image);
+});
+
 test("T3 notifications distinguish marking unread from completed work", async (t) => {
   let receive!: (event: unknown) => void;
   let ready!: () => void;
