@@ -215,3 +215,35 @@ test("the bundled audio helper receives one native scheduling request for repeat
     ],
   }]);
 });
+
+test("audio falls back to afplay only if the packaged helper could not start", async () => {
+  const helper = "/plugin/bin/audio-notifier";
+  for (const code of ["EACCES", "EPERM", "ENOENT", 1]) {
+    const calls: string[] = [];
+    let now = 0n;
+    const notifier = new MacTaskNotifier({
+      audioHelperPath: helper,
+      now: () => now,
+      setTimer(callback, delayMs) {
+        now += BigInt(delayMs) * 1_000_000n;
+        callback();
+      },
+      execFile(file, args, _options, callback) {
+        calls.push(file);
+        if (file === helper) {
+          callback(Object.assign(new Error("helper failed"), { code }), "");
+        } else {
+          assert.deepEqual(args, ["-v", "0.5", "/System/Library/Sounds/Glass.aiff"]);
+          callback(null, "");
+        }
+      },
+    });
+    notifier.notify({
+      status: "done", mode: "sound", source: "system", sound: "Glass",
+      volume: 50, repeat: 2, repeatDelayMs: 100, taskTitle: "Packaged plugin",
+    });
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.deepEqual(calls, code === 1 ? [helper] : [helper, "/usr/bin/afplay", "/usr/bin/afplay"]);
+    assert.equal(now, code === 1 ? 0n : 100_000_000n);
+  }
+});

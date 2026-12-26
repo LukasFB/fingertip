@@ -79,7 +79,7 @@ export class MacTaskNotifier implements TaskNotifier {
         "display notification (item 1 of argv) with title \"Fingertip Agent\" subtitle (item 2 of argv)",
         "end run",
       ].join("\n");
-      this.#run("/usr/bin/osascript", ["-e", script, notification.taskTitle, subtitle]);
+      void this.#run("/usr/bin/osascript", ["-e", script, notification.taskTitle, subtitle]);
       if (notification.mode === "toast") return;
     }
     void this.#soundPath(notification.status, notification.source, notification.sound).then((soundPath) => {
@@ -93,13 +93,15 @@ export class MacTaskNotifier implements TaskNotifier {
     const repeatDelayMs = Number.isInteger(notification.repeatDelayMs) && notification.repeatDelayMs >= 25
       ? Math.min(notification.repeatDelayMs, 1_000) : 250;
     if (this.#options.audioHelperPath !== null) {
-      this.#run(this.#options.audioHelperPath, [
+      const error = await this.#run(this.#options.audioHelperPath, [
         "--volume", String(notification.volume / 100),
         "--repeat", String(repeat),
         "--delay-ms", String(repeatDelayMs),
         soundPath,
       ]);
-      return;
+      // Some installers unpack the helper without execute permission. Only
+      // retry launch failures, since a running helper may already have played.
+      if (error?.code !== "EACCES" && error?.code !== "EPERM" && error?.code !== "ENOENT") return;
     }
     const repeatDelayNs = BigInt(repeatDelayMs) * NANOSECONDS_PER_MILLISECOND;
     for (let index = 0; index < repeat; index += 1) {
@@ -120,7 +122,7 @@ export class MacTaskNotifier implements TaskNotifier {
   }
 
   #startOnce(soundPath: string, volume: number): void {
-    this.#run("/usr/bin/afplay", ["-v", String(volume / 100), soundPath]);
+    void this.#run("/usr/bin/afplay", ["-v", String(volume / 100), soundPath]);
   }
 
   async importCustomSound(status: TaskNotificationStatus): Promise<boolean> {
@@ -170,8 +172,10 @@ export class MacTaskNotifier implements TaskNotifier {
       .map((file) => rm(path.join(this.#options.soundDirectory, file), { force: true })));
   }
 
-  #run(file: string, args: readonly string[], onExit: () => void = () => undefined): void {
-    this.#options.execFile(file, args, { timeout: 10_000 }, () => onExit());
+  #run(file: string, args: readonly string[]): Promise<NodeJS.ErrnoException | null> {
+    return new Promise((resolve) => {
+      this.#options.execFile(file, args, { timeout: 10_000 }, (error) => resolve(error));
+    });
   }
 
   #capture(file: string, args: readonly string[]): Promise<string | null> {
