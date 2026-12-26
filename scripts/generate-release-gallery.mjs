@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { normalizeTaskKeyAppearanceSettings, normalizeTaskKeySettings } from '../src/settings/task-key-settings.ts';
 import { normalizeModelKeySettings } from '../src/settings/model-key-settings.ts';
 import { renderModelKeyDataUrl } from '../src/rendering/model-key-renderer.ts';
-import { apps, brand, compileRenderer, doc, esc, png, renderHtml, run } from './marketplace-assets/artwork.mjs';
+import { apps, brand, compileRenderer, doc, esc, png, projectSwatches, renderHtml, run } from './marketplace-assets/artwork.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const output = path.join(root, 'marketplace-assets');
@@ -13,7 +13,7 @@ const ui = path.join(root, 'com.lukas-bhm.fingertip.sdPlugin/ui');
 const { version } = JSON.parse(await readFile(path.join(root, 'package.json'), 'utf8'));
 const work = await mkdtemp(path.join(tmpdir(), 'fingertip-gallery-'));
 const settings = { ...normalizeTaskKeySettings({ backend: 't3', taskPosition: 1 }),
-  ...normalizeTaskKeyAppearanceSettings({ projectColorEnabled: true, projectColorOpacity: 60,
+  ...normalizeTaskKeyAppearanceSettings({ projectColorEnabled: true, projectColorOpacity: 100,
     doneNotification: 'both', confirmationNotification: 'sound', doneSound: 'Glass', confirmationSound: 'Basso' }) };
 const model = normalizeModelKeySettings({ backend: 'codex', model: 'gpt-6-astra', effort: 'high', modelFontSize: 8 });
 
@@ -40,12 +40,19 @@ async function inspector(renderer, tab) {
 
 const galleryStyle = `
 body{background:radial-gradient(ellipse at 80% 10%,#303b83 0,transparent 52%),radial-gradient(ellipse at 98% 85%,#182452 0,transparent 50%),#080c1d}
-.copy{position:absolute;left:80px;top:70px;width:830px;height:820px}.copy main{margin-top:76px}.copy h1{font-size:74px}.copy p{font-size:29px;line-height:1.5}.copy .foot{left:0;bottom:0;right:0}.frame{position:absolute;left:1010px;top:70px;width:830px;height:820px;background:#292929;border:1px solid #63749e;border-radius:22px;box-shadow:0 26px 80px #0007;overflow:hidden}.framehead{height:66px;display:flex;align-items:center;justify-content:space-between;padding:0 30px;background:#22242c;border-bottom:1px solid #ffffff15;font-size:21px;color:#e1e9fc}.framehead small{font-size:16px;color:#9cadce}.capture{position:absolute;top:82px;left:77px;width:676px}.detail{display:flex;gap:15px;align-items:flex-start;margin-top:24px;color:#dce6f8;font-size:24px;line-height:1.4}.detail b{flex:0 0 36px;height:36px;border:1px solid #6d7db3;border-radius:50%;text-align:center;padding-top:2px;color:#b9ddff;font-size:20px}.palette{display:flex;gap:12px;margin-top:34px}.palette div{width:103px}.palette i{display:block;height:12px;border-radius:4px;margin-bottom:10px}.palette span{font-size:17px;color:#acbad9}.illustration{font-size:15px;color:#93a3c4;position:absolute;bottom:35px;right:80px}
+.copy{position:absolute;left:80px;top:70px;width:830px;height:820px}.copy main{margin-top:76px}.copy h1{font-size:74px}.copy p{font-size:29px;line-height:1.5}.copy .foot{left:0;bottom:0;right:0}.frame{position:absolute;left:1010px;top:70px;width:830px;height:820px;background:#292929;border:1px solid #63749e;border-radius:22px;box-shadow:0 26px 80px #0007;overflow:hidden}.framehead{height:66px;display:flex;align-items:center;justify-content:space-between;padding:0 30px;background:#22242c;border-bottom:1px solid #ffffff15;font-size:21px;color:#e1e9fc}.framehead small{font-size:16px;color:#9cadce}.capture{position:absolute;top:82px;left:77px;width:676px}.detail{display:flex;gap:15px;align-items:flex-start;margin-top:24px;color:#dce6f8;font-size:24px;line-height:1.4}.detail b{flex:0 0 36px;height:36px;border:1px solid #6d7db3;border-radius:50%;text-align:center;padding-top:2px;color:#b9ddff;font-size:20px}.palette{display:flex;gap:12px;margin-top:34px}.palette div{width:141px}.palette i{display:block;height:12px;border-radius:4px;margin-bottom:10px}.palette span{font-size:17px;color:#acbad9}.illustration{font-size:15px;color:#93a3c4;position:absolute;bottom:35px;right:80px}
 `;
 const foot = () => `<div class="foot">macOS · Version ${esc(version)}<br>Codex + T3 Code</div>`;
 const content = {
   general: { target: 'gallery-4-settings-general.png', label: 'Shared T3 connection', title: 'Choose your app.<br>Pair T3 once.', text: 'One T3 connection for every Task,<br>Model and Fast Mode key.', extra: '<div class="detail"><b>1</b><span>Select Codex or T3 Code per key.</span></div><div class="detail"><b>2</b><span>Pair T3 once with your local instance.</span></div><div class="detail"><b>3</b><span>Pick the source and task position.</span></div>', frame: 'Agent Task · T3 Code', tab: 'General' },
-  appearance: { target: 'gallery-5-settings-appearance.png', label: 'Shared appearance', title: 'Your colors.<br>Your workflow.', text: 'Tune status colors, project bars,<br>type sizes and alignment.<br>One shared look across both apps.', extra: '<div class="palette">'+[['Idle','#06090b'],['Working','#9cd5fe'],['Done','#9bf396'],['Waiting','#ffd0b8'],['Approval','#ffad28']].map(([label,color])=>`<div><i style="background:${color};border:1px solid #ffffff30"></i><span>${label}</span></div>`).join('')+'</div>', frame: 'Agent Task · Appearance', tab: 'Appearance' },
+  appearance: {
+    target: 'gallery-5-settings-appearance.png', label: 'Project colors',
+    title: 'Match your T3<br>project colors.',
+    text: 'Turn on Color by project and set opacity<br>to 100% to match the T3 icon picker.<br>Labels switch between black and white<br>for contrast.',
+    extra: '<div class="palette">' + Object.entries(projectSwatches).map(([name, color]) =>
+      `<div><i style="background:${color}"></i><span>${esc(name)}</span></div>`).join('') + '</div>',
+    frame: 'Agent Task · Appearance', tab: 'Appearance',
+  },
   notifications: { target: 'gallery-6-settings-notifications.png', label: 'Notifications', title: 'Hear when it’s<br>time to act.', text: 'Choose alerts for finished work<br>and approval requests.<br>Use system sounds or custom audio.', extra: '<div class="apps"><span class="chip">Toast</span><span class="chip">Audio</span><span class="chip">Both</span></div><p class="note" style="font-size:21px">Adjust volume, repeats and delay.<br>Preview each sound before you use it.</p>', frame: 'Agent Task · Notifications', tab: 'Notif.' },
 };
 

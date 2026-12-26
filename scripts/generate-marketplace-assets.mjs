@@ -16,7 +16,7 @@ import {
   normalizeTaskKeySettings,
 } from "../src/settings/task-key-settings.ts";
 import { renderSnapshotDataUrl } from "../src/runtime/task-key-render-queue.ts";
-import { compileRenderer, hardwareCopy, png, renderHtml } from "./marketplace-assets/artwork.mjs";
+import { compileRenderer, hardwareCopy, png, projectSwatches, renderHtml } from "./marketplace-assets/artwork.mjs";
 
 const scriptDirectory = dirname(fileURLToPath(import.meta.url));
 const repository = resolve(scriptDirectory, "..");
@@ -26,19 +26,19 @@ const outputDirectory = join(repository, "marketplace-assets");
 const perspective = JSON.parse(await readFile(join(generatorDirectory, "perspective.json"), "utf8"));
 
 const tasks = [
-  { projectLabel: "northstar.app", title: "Review import", status: "working", activityLabel: "just now", taskChangeStats: { added: 42, deleted: 8, files: 3 }, queuedMessageCount: 2 },
-  { projectLabel: "northstar.app", title: "Prepare release", status: "waiting", activityLabel: "2 minutes ago", taskChangeStats: { added: 18, deleted: 4, files: 2 } },
-  { projectLabel: "northstar.app", title: "Validation complete", status: "done", activityLabel: "ready" },
-  { projectLabel: "papertrail", title: "Review release copy", status: "waiting", activityLabel: "waiting" },
+  { projectLabel: "northstar", title: "Review import", status: "working", activityLabel: "just now", taskChangeStats: { added: 42, deleted: 8, files: 3 }, queuedMessageCount: 2 },
+  { projectLabel: "northstar", title: "Prepare release", status: "waiting", activityLabel: "2 minutes ago", taskChangeStats: { added: 18, deleted: 4, files: 2 } },
+  { projectLabel: "northstar", title: "Validation complete", status: "done", activityLabel: "ready" },
+  { projectLabel: "papertrail", title: "Review release copy", status: "waiting", activityLabel: "waiting", highlighted: true },
   { projectLabel: "papertrail", title: "Remove legacy assets", status: "idle", activityLabel: "inactive" },
   { projectLabel: "fingertip", title: "Refactor renderer", status: "idle", taskChangeStats: { added: 184, deleted: 23, files: 6 } },
-  { projectLabel: "fingertip", title: "Marketplace assets ready", status: "done", taskChangeStats: { added: 29, deleted: 12, files: 4 }, queuedMessageCount: 3 },
-  { projectLabel: "fingertip", title: "Update webhook retry", status: "working", activityLabel: "just now", taskChangeStats: { added: 442, deleted: 88, files: 5 }, highlighted: true },
+  { projectLabel: "fingertip", title: "Update icons", status: "done", taskChangeStats: { added: 29, deleted: 12, files: 4 }, queuedMessageCount: 3 },
+  { projectLabel: "fingertip", title: "Build plugin", status: "working", activityLabel: "just now" },
   { projectLabel: "launchpad", title: "Approval required", status: "confirmation", activityLabel: "blocked", hasOngoingGoal: true },
   { projectLabel: "launchpad", title: "Deploy release", status: "idle", activityLabel: "inactive" },
-  { projectLabel: "commerce", title: "Fix checkout totals", status: "working", taskChangeStats: { added: 318, deleted: 41, files: 7 } },
-  { projectLabel: "commerce", title: "All tests passing", status: "done", activityLabel: "done" },
-  { projectLabel: "docs", title: "Update installer prompt", status: "idle", taskChangeStats: { added: 34, deleted: 17, files: 2 } },
+  { projectLabel: "commerce", title: "Fix checkout totals", status: "working", activityLabel: "just now" },
+  { projectLabel: "commerce", title: "Tests passed", status: "done", activityLabel: "1 minute ago" },
+  { projectLabel: "docs", title: "Update install guide", status: "idle", activityLabel: "inactive" },
   { projectLabel: "docs", title: "Waiting for feedback", status: "waiting", activityLabel: "4 minutes ago" },
   { projectLabel: "docs", title: "Optimize task ordering", status: "working", activityLabel: "4 minutes ago" },
 ];
@@ -48,7 +48,7 @@ const appearance = normalizeTaskKeyAppearanceSettings({
   textAlignment: "center",
   borderEnabled: false,
   projectColorEnabled: true,
-  projectColorOpacity: 61,
+  projectColorOpacity: 100,
   showGitDiffStats: true,
   showQueueBadge: true,
   showGoalBadge: true,
@@ -134,7 +134,9 @@ async function renderKeys(workDirectory) {
       offlineWarning: false,
       renderSignature: `marketplace-artwork-${keyNumber}`,
       ...commonTask,
-      ...(backend === "codex" ? { taskChangeStats, queuedMessageCount } : {}),
+      ...(backend === "codex" ? { taskChangeStats, queuedMessageCount } : {
+        projectColor: projectSwatches[task.projectLabel],
+      }),
     };
     const effect = task.status === "working"
       ? { kind: "working-noise", intensity: 1, phase: (index + 3) / 20 }

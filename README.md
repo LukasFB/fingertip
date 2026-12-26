@@ -2,9 +2,14 @@
 
 Fingertip Agent brings Codex and T3 Code to Stream Deck. Follow live task status,
 open the matching thread, and apply a model and thinking level with one key press.
-Choose the app per key; one T3 pairing is shared by every T3 key.
+Choose the app per key. All T3 keys share one connection.
 
 [![Fingertip Agent for Stream Deck](marketplace-assets/thumbnail.png)](https://marketplace.elgato.com/product/fingertip-agent-eb6fc4f2-5c44-4d98-a825-4e7bb97d1ccd)
+
+**New in [1.3.0](#version-130)** — Filter projects in your local T3 Code
+sidebar and the task keys follow. To match the project colors you use in T3,
+enable **Appearance → Color by project** and set **Project Color Opacity**
+to **100%**.
 
 ## Features
 
@@ -78,9 +83,8 @@ or give your coding agent this prompt from the repository directory:
 Add or select an **Agent Task** key in Stream Deck and choose its app:
 
 - **General** selects the sidebar source, one-based task position, badges, and
-  target ChatGPT window, including the active-task conversation behavior. An
-  optional thread ordering moves active and unread Threads to the top while
-  keeping pinned threads unchanged.
+  target ChatGPT window. Codex lets you move active and unread threads to the
+  top. T3 always does this. Pinned threads keep their order in both apps.
 - **Appearance** controls shared key colors, fonts, alignment, borders,
   project bar colors, project-color opacity, and line-change statistics.
 - **Notif.** configures Done and Approval Required notifications independently.
@@ -119,14 +123,15 @@ layout or profile installation is required.
 
 ## T3 Code
 
-Task, Model and Fast Mode keys now have an **App** selection. Existing keys
-continue to use Codex. Select **T3 Code** in General on a Task or Model key,
-copy a pairing link or code from T3 Code's Sharing & access settings (Connections
-in older versions), paste it into **T3 pairing link or code**, and click
-**Connect all T3 keys**. For a copied code or a hostless desktop link such as
-`t3code://app/pair#token=…`, enter the address displayed under **T3 Settings →
-Sharing & access → Version** into **T3 server address**. Direct HTTP(S) links
-and current T3 app links include the server address.
+### Pair once
+
+1. On a Task or Model key, select **General → App → T3 Code**.
+2. In T3 Code, open **Settings → Sharing & access** (**Connections** in older
+   versions). Copy a fresh link or code into **T3 pairing link or code**.
+3. If you copied a code or a link without a server address, such as
+   `t3code://app/pair#token=…`, copy the address under **Sharing & access →
+   Version** into **T3 server address**.
+4. Click **Connect all T3 keys**.
 
 All T3 keys share this connection across profiles and plugin restarts.
 To switch servers, choose **Change shared connection**. Additional keys only
@@ -141,26 +146,40 @@ during use and can reconnect within the server’s renewal window. When T3 rejec
 a session, Fingertip shows the pairing form. Local HTTP and remote HTTPS origins
 are supported.
 
-T3 task keys show pinned and active top-level threads, or just unpinned active
-threads. For the paired local T3 desktop environment, Fingertip applies the
-sidebar’s selected project groups before assigning key positions. Changing the
-filter updates the keys within a few seconds. Archived, settled, snoozed,
-subagent and side-chat threads are omitted. Pinned
-threads keep their pin order, followed by the inbox (newest completion or return
-first), then the Working shelf in send order. This follows T3's Working shelf
-layout as its base order; other sidebar grouping preferences are not mirrored.
-T3 always prioritizes running work and unread returns before read inbox entries,
-keeping pinned threads in place. The optional ordering setting applies only to Codex. Press to
-open the thread, double press to highlight it, and hold to mark it unread.
-Status colors, animations, project labels, Goal badges and notifications use
-the existing shared appearance settings. Queue and Git-diff badges currently
-remain Codex-only, and their controls are disabled while configuring a T3 key.
+### Choose the projects on your keys
+
+1. In the paired T3 desktop app on this Mac, select one or more projects in
+   the sidebar. Fingertip applies the filter before assigning key positions.
+2. Set **Source** to **Pinned + Active Threads** or **Unpinned Active Threads**.
+   Set **Task Position** to **1** for the first matching thread, **2** for the
+   next, and so on.
+3. Change the sidebar selection to switch projects across your T3 task keys
+   within a few seconds. Clear the filter to show all projects again.
+
+![Codex and T3 Code task keys with project labels](marketplace-assets/gallery-2-task-context.png)
+
+Pinned threads keep their order. Unread returns and requests for input appear
+ahead of the Working shelf, followed by read, idle threads. The inbox uses the
+most recent return first and Working uses send order. Other sidebar grouping
+layouts do not change this order. Archived, settled and snoozed threads,
+subagents and side chats never take up a key.
+
+Background waits stay **Working**. Press to open a thread, double press to
+highlight it, or hold to mark it unread. Marking a completion unread restores
+the Done color without repeating the notification.
+
+### Match project colors
 
 Enable **Appearance → Color by project** and set **Project Color Opacity** to
 **100%** to match the swatches in T3's project icon picker. Fingertip follows color
 changes for custom icons and monograms and uses T3's palette for automatic
 monograms. Emoji, image icons and unrecognized colors use Fingertip's
 name-based color.
+
+Status colors, animations, project labels, Goal badges and notifications use
+the shared settings. Queue and Git-diff badges are available for Codex only.
+
+### Model and Fast Mode keys
 
 Model and Fast Mode keys target the eligible thread with the greatest
 `lastVisitedAt`. This deliberately assumes one window; multi-window focus
@@ -215,6 +234,22 @@ persisted list unchanged and clear its owner state without broadcasting patches.
 The regular catalog refresh therefore also checks each new Done owner/revision
 once. A same-revision snapshot settles the key back to Idle if already read;
 genuinely unread threads stay Done without repeatedly fetching their snapshots.
+
+## Version 1.3.0
+
+- T3 task keys follow the project filter in the paired local desktop sidebar.
+  Active and unread threads take priority over read, idle threads. Pins stay
+  in order and side chats no longer occupy keys.
+- Project bars can match T3 icon colors. Labels use black or white text for
+  the best contrast at the selected opacity.
+- T3 background waits stay Working. Marking a completed thread unread no
+  longer triggers a second Done alert.
+- New T3 pairings renew automatically on supported servers. If T3 revokes
+  access, use the pairing form to reconnect all keys.
+- Large T3 histories take less work to refresh. Keys share one task list
+  and skip subagents early.
+- Audio alerts fall back to the macOS player if the bundled helper is
+  missing or lacks permission to start.
 
 ## Version 1.2.0
 
@@ -303,7 +338,10 @@ Upgrade note: Replace existing Model Selector launcher and profile keys with Cod
 
 ## Compatibility and privacy
 
-Task metadata, appearance settings, and custom audio stay on the Mac.
+Appearance settings and imported sounds stay on the Mac. Fingertip exchanges
+task data and commands with the selected app or paired T3 server. To follow
+the local project filter, it reads the matching T3 desktop profile's sidebar
+selection and grouping preferences in read-only mode.
 Fingertip Agent uses ChatGPT's private, unsupported desktop IPC protocol. A future
 ChatGPT update may require a compatibility update.
 

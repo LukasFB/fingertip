@@ -1,6 +1,11 @@
 import { spawnSync } from 'node:child_process';
 import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { t3ProjectColor } from '../../src/t3/t3-project-color.ts';
+
+const t3Icons = { fingertip: 'indigo', launchpad: 'teal', commerce: 'sky', docs: 'pink' };
+export const projectSwatches = Object.fromEntries(Object.entries(t3Icons).map(([name, color]) =>
+  [name, t3ProjectColor({ projectIcon: { kind: 'lucide', color } })]));
 
 export const esc = value => String(value).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;');
 export const run = (command, args) => {
@@ -40,9 +45,22 @@ export function hardwareCopy(name, logo) {
   const geometry = right ? 'left:1050px;width:870px;padding-left:76px;padding-right:66px' : 'left:0;width:781px';
   const header = brand(logo);
   let content;
-  if (name === 'thumbnail.png') content = `${header}<main style="margin-top:84px"><div class="eyebrow">Two apps. One Stream Deck.</div><h1>Codex + T3 Code.<br>At your<br>fingertips.</h1>${apps()}<p>Follow live tasks.<br>Open threads. Set your model.</p></main><div class="foot">For macOS · Task, Model &amp; Fast Mode keys</div>`;
+  if (name === 'thumbnail.png') content = `${header}
+    <main style="margin-top:100px">
+      <h1 style="font-size:86px;letter-spacing:-3px">Codex &amp; T3 Code<br><span style="color:#b5d8ff">on Stream Deck</span></h1>
+      <p style="font-size:32px">Track live tasks, open threads and<br>switch models with a key press.</p>
+    </main>
+    <div class="foot" style="font-size:20px">For macOS</div>`;
   if (name === 'gallery-1-live-status.png') content = `${header}<main style="margin-top:70px"><div class="eyebrow">Live task status</div><h1>Know what’s<br>working.<br>At a glance.</h1>${apps()}<p>Live colors for progress,<br>finished work and approvals.</p><div class="divider"></div><div class="legend"><span><i style="background:#9cd5fe"></i>Working</span><span><i style="background:#9bf396"></i>Done</span><span><i style="background:#ffad28"></i>Approval</span></div></main><div class="foot">Keys rendered by Fingertip · Illustrative task data</div>`;
-  if (name === 'gallery-2-task-context.png') content = `${header}<main style="margin-top:60px"><div class="eyebrow">Context on every key</div><h1>Project. Task.<br>Progress.</h1><p>Keep your place across both apps.<br>See what needs your attention.</p></main><div style="position:absolute;left:118px;top:575px" class="pill">CODEX · DIFF + QUEUE BADGES</div><div style="position:absolute;left:380px;top:575px" class="pill">T3 CODE · LIVE STATUS</div><div class="foot">Line changes and queue badges are Codex-only.</div>`;
+  if (name === 'gallery-2-task-context.png') content = `${header}
+    <main style="margin-top:60px">
+      <div class="eyebrow">Project filters</div>
+      <h1>Choose projects<br>in T3 Code.</h1>
+      <p>Your T3 keys follow the project filter<br>in your local sidebar. Codex keys<br>keep their own task list.</p>
+    </main>
+    <div style="position:absolute;left:118px;top:575px" class="pill">CODEX · DIFF &amp; QUEUE</div>
+    <div style="position:absolute;left:380px;top:575px" class="pill">T3 CODE · PROJECT COLOR</div>
+    <div class="foot">Line changes and queue badges are Codex-only.</div>`;
   if (name === 'gallery-3-exact-task.png') content = `${header}<main style="margin-top:65px"><div class="eyebrow">Direct thread navigation</div><h1>One press.<br>The right thread.</h1><p>Open the matching conversation<br>in Codex or T3 Code.</p>${apps()}</main><div style="position:absolute;left:76px;top:640px;width:380px"><div class="tag">More at your fingertips</div><p style="font-size:23px">Double press to highlight.<br>Hold to mark unread.</p></div><div class="foot">T3 Code currently targets a single window.</div>`;
   return doc(`<section class="panel" style="${geometry}">${content}</section>`);
 }

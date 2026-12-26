@@ -50,9 +50,22 @@ and omit those badges. T3 model targeting uses the most recently visited thread
 with a single-window assumption. Fast Mode is provider-dependent. Do not restore
 the former fixed Sol/Terra/Luna selector or its XL-only requirement.
 
+The hardware and Appearance gallery share the example project swatches in
+`artwork.mjs`, resolved by the plugin's `t3ProjectColor()` at 100% opacity.
+The thumbnail enlarges three of the same keys below the headline. Only the
+callouts use standalone key images.
+
 After generation, inspect all eight images for clipping, readable copy and correct
 key placement. The hardware geometry above must remain unchanged. The generator
-checks for blank raster output; use ImageMagick `identify` to verify dimensions.
-The submission draft for this asset set is `marketplace-assets/submission-1.2.0.md`.
+checks for blank raster output. Use ImageMagick `identify` to verify dimensions.
+The submission draft for this asset set is `marketplace-assets/submission-1.3.0.md`.
 The release-gallery command also assembles `marketplace-assets/previews/overview.png`
-from the eight images for review; that contact sheet is not a Marketplace upload.
+from the eight images for review. Keep that contact sheet out of the gallery.
+
+For the separate Marketplace app icon, export the master at 288 × 288 pixels
+in the release directory. Leave the plugin's own icon sizes unchanged.
+
+```sh
+mkdir -p dist/1.3.0/icons
+magick assets/fingertip-logo-master.png -resize 288x288 -strip dist/1.3.0/icons/app-icon-288.png
+```
