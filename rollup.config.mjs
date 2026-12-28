@@ -8,6 +8,7 @@ const pluginDirectory = "com.lukas-bhm.fingertip.sdPlugin";
 
 export default {
   input: "src/plugin.ts",
+  external: ["node:sqlite"],
   output: {
     file: `${pluginDirectory}/bin/plugin.js`,
     format: "es",

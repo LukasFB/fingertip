@@ -8,8 +8,8 @@
     "node": ">=24"
   },
   "scripts": {
-    "build": "npm run build-audio-helper && rollup -c",
-    "build-audio-helper": "bash scripts/build-audio-helper.sh",
+    "build": "npm run build-native-helpers && rollup -c",
+    "build-native-helpers": "bash scripts/build-native-helpers.sh",
     "generate:marketplace-assets": "node scripts/generate-marketplace-assets.mjs",
     "generate:release-gallery": "node scripts/generate-release-gallery.mjs",
     "typecheck": "tsc --noEmit",
