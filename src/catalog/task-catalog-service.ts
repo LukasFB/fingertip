@@ -1,3 +1,4 @@
+import type { AppServerTaskStatus } from "./app-server-task-status.ts";
 import type { CatalogState } from "../runtime/key-presentation.ts";
 import {
   projectThreadListResult,
@@ -53,6 +54,10 @@ export class TaskCatalogService {
 
   get view(): CatalogView {
     return this.#view;
+  }
+
+  appServerStatuses(): readonly AppServerTaskStatus[] {
+    return this.#sourceTasks.flatMap((task) => task.appServerStatus ?? []);
   }
 
   workspacePath(taskId: string): string | null {

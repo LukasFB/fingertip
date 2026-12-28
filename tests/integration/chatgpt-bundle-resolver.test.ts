@@ -38,6 +38,7 @@ test("bundle resolver validates a discovered ChatGPT bundle before executing its
   const resolved = await new ChatGptBundleResolver({ run, homeDirectory: directory }).resolve();
 
   assert.deepEqual(resolved, {
+    running: false,
     bundlePath: canonicalBundle,
     binaryPath: canonicalBinary,
     appVersion: "1.2026.189",
@@ -85,6 +86,7 @@ test("bundle resolver prefers the running ChatGPT bundle with its nested signed 
   const resolved = await new ChatGptBundleResolver({ run, homeDirectory: directory }).resolve();
 
   assert.equal(resolved.bundlePath, canonicalBundle);
+  assert.equal(resolved.running, true);
   assert.equal(resolved.binaryPath, canonicalBinary);
   assert.equal(resolved.codexVersion, "codex-cli 0.159.0");
   assert.deepEqual(executed, [canonicalBinary]);

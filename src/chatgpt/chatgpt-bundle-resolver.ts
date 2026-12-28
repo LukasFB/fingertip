@@ -15,6 +15,7 @@ export type RunBoundedCommand = (
 ) => Promise<string>;
 
 export interface ResolvedChatGptBundle {
+  readonly running?: boolean;
   readonly bundlePath: string;
   readonly binaryPath: string;
   readonly appVersion: string;
@@ -84,6 +85,7 @@ export class ChatGptBundleResolver {
 
   async resolve(): Promise<ResolvedChatGptBundle> {
     const ordered: string[] = [];
+    let runningPath: string | null = null;
     try {
       const asn = boundedValue(await this.#options.run(
         "/usr/bin/lsappinfo",
@@ -95,7 +97,7 @@ export class ChatGptBundleResolver {
         ["info", "-only", "bundlepath", "-app", asn],
         { timeoutMs: 5_000, outputCapBytes: 4_096 },
       );
-      const runningPath = parseBundlePath(info);
+      runningPath = parseBundlePath(info);
       if (runningPath !== null) ordered.push(runningPath);
     } catch {
       // A missing running instance is an expected discovery result.
@@ -129,7 +131,7 @@ export class ChatGptBundleResolver {
       if (seen.has(canonical)) continue;
       seen.add(canonical);
       const resolved = await this.#validate(canonical).catch(() => null);
-      if (resolved !== null) return resolved;
+      if (resolved !== null) return Object.freeze({ ...resolved, running: candidate === runningPath });
     }
     throw new Error("ChatGPT bundle not found");
   }

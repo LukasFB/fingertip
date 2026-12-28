@@ -3,8 +3,8 @@ import type { TaskKeyAppearanceSettings } from "../settings/task-key-settings.ts
 import type { TaskNotification } from "./mac-task-notifier.ts";
 
 export function taskTransitionNotification(
-  previous: LiveTaskRecord | undefined,
-  current: LiveTaskRecord,
+  previous: Pick<LiveTaskRecord, "freshness" | "status"> | undefined,
+  current: Pick<LiveTaskRecord, "freshness" | "status">,
   settings: TaskKeyAppearanceSettings,
   taskTitle: string,
 ): TaskNotification | null {

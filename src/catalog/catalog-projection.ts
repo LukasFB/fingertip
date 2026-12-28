@@ -1,3 +1,5 @@
+import { projectAppServerStatus, type AppServerTaskStatus } from "./app-server-task-status.ts";
+
 export type TaskId = string & { readonly __taskId: unique symbol };
 
 export interface ProjectableCatalogTask {
@@ -7,6 +9,7 @@ export interface ProjectableCatalogTask {
   readonly recencyAt: number;
   readonly title: string;
   readonly cwd: string;
+  readonly appServerStatus?: AppServerTaskStatus;
 }
 
 export interface ProjectedThreadListResult {
@@ -36,7 +39,7 @@ function normalizeGraphemes(value: string, maximum: number): string {
   return segments.slice(0, maximum).map((segment) => segment.segment).join("");
 }
 
-function projectEligibleTask(value: Record<string, unknown>): ProjectableCatalogTask | null {
+function projectEligibleTask(value: Record<string, unknown>, readStates: unknown): ProjectableCatalogTask | null {
   if (typeof value.ephemeral !== "boolean") fail("invalid ephemeral flag");
   if (value.parentThreadId !== null && typeof value.parentThreadId !== "string") {
     fail("invalid parentThreadId");
@@ -57,7 +60,11 @@ function projectEligibleTask(value: Record<string, unknown>): ProjectableCatalog
   const title = normalizeGraphemes(value.name ?? "", 512) || "New Task";
   const updatedAt = typeof value.updatedAt === "number" ? value.updatedAt : value.createdAt;
   const recencyAt = typeof value.recencyAt === "number" ? value.recencyAt : updatedAt;
-  return Object.freeze({ id, createdAt: value.createdAt, updatedAt, recencyAt, title, cwd: value.cwd });
+  const appServerStatus = projectAppServerStatus(id, value.status, readStates);
+  return Object.freeze({
+    id, createdAt: value.createdAt, updatedAt, recencyAt, title, cwd: value.cwd,
+    ...(appServerStatus === undefined ? {} : { appServerStatus }),
+  });
 }
 
 export function projectThreadListResult(value: unknown): ProjectedThreadListResult {
@@ -68,7 +75,7 @@ export function projectThreadListResult(value: unknown): ProjectedThreadListResu
   const tasks: ProjectableCatalogTask[] = [];
   for (const entry of value.data) {
     if (!isRecord(entry)) fail("invalid Task record");
-    const projected = projectEligibleTask(entry);
+    const projected = projectEligibleTask(entry, value.readStates);
     if (projected !== null) tasks.push(projected);
   }
   return Object.freeze({

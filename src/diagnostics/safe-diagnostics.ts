@@ -3,6 +3,7 @@ import type { CatalogState, DesktopState, LiveFreshness } from "../runtime/key-p
 export type DiagnosticCode =
   | "STARTING"
   | "READY"
+  | "POLLING"
   | "CHATGPT_NOT_RUNNING"
   | "IPC_UNAVAILABLE"
   | "IPC_INCOMPATIBLE"
@@ -15,6 +16,7 @@ export type DiagnosticCode =
 const LABELS: Readonly<Record<DiagnosticCode, string>> = Object.freeze({
   STARTING: "Connecting…",
   READY: "Connected",
+  POLLING: "Connected · polling ChatGPT for task status",
   CHATGPT_NOT_RUNNING: "ChatGPT is not running",
   IPC_UNAVAILABLE: "Live Task status is unavailable",
   IPC_INCOMPATIBLE: "ChatGPT changed; Fingertip needs an update",
@@ -44,6 +46,7 @@ export function selectDiagnosticCode(input: DiagnosticInput): DiagnosticCode {
   if (input.desktopState === "offline") return "IPC_UNAVAILABLE";
   if (input.taskLiveFreshness === "stale") return "LIVE_STATUS_STALE";
   if (input.catalogState === "cold" || input.desktopState === "connecting") return "STARTING";
+  if (input.desktopState === "polling") return input.taskLiveFreshness === "fresh" ? "POLLING" : "LIVE_STATUS_STALE";
   return "READY";
 }
 

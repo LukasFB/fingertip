@@ -526,3 +526,21 @@ test("a protocol failure during initialized notification cannot be overwritten b
   assert.equal(client.state, "invalid");
   await client.stop();
 });
+
+test("mark unread sends the observed revision once and leaves conflicts to the user", async () => {
+  const server = fakeServer((message, child) => {
+    if (message.method === "initialize") child.stdout.write(`${JSON.stringify({ id: message.id, result: {} })}\n`);
+    if (message.method === "thread/readState/update") {
+      child.stdout.write(`${JSON.stringify({ id: message.id, error: { code: -32000, message: "conflict" } })}\n`);
+    }
+  });
+  const client = new AppServerCatalogClient("/validated/codex", { spawn: server.spawn });
+  await client.start();
+  const input = { threadId: "00000000-0000-4000-8000-000000000001", expectedRevision: "observed" };
+  await assert.rejects(client.markThreadUnread(input), AppServerRequestError);
+  assert.deepEqual(server.messages.slice(2), [
+    { id: 2, method: "thread/readState/update", params: { ...input, operation: { type: "unread" } } },
+  ]);
+  assert.equal(client.state, "ready");
+  await client.stop();
+});

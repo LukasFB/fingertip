@@ -116,7 +116,7 @@ export function createKeySnapshot(input: KeySnapshotInput): KeySnapshot {
   const candidateQueuedMessageCount = live.queuedFollowUpCount
     ?? input.queuedFollowUpCountByTaskId?.get(id);
   const queuedMessageCount = input.appearance.showQueueBadge
-    && input.desktopState === "online"
+    && (input.desktopState === "online" || input.desktopState === "polling")
     && (candidateQueuedMessageCount ?? 0) > 0
     ? candidateQueuedMessageCount : undefined;
   const hasOngoingGoal = input.appearance.showGoalBadge

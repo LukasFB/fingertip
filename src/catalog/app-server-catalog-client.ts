@@ -208,6 +208,11 @@ export class AppServerCatalogClient {
     return this.#request("thread/read", { threadId: input.threadId, includeTurns: true });
   }
 
+  async markThreadUnread(input: { readonly threadId: string; readonly expectedRevision: string }): Promise<unknown> {
+    if (this.#state !== "ready") throw new Error("catalog client is not ready");
+    return this.#request("thread/readState/update", { ...input, operation: { type: "unread" } });
+  }
+
   async readThreadGoal(input: { readonly threadId: string }): Promise<unknown> {
     if (this.#state === "invalid" && this.#invalidReason !== null) throw this.#invalidReason;
     if (this.#state !== "ready") throw new Error("catalog client is not ready");

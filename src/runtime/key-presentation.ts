@@ -1,7 +1,7 @@
 import type { TaskStatus } from "../status/task-status-projector.ts";
 
 export type CatalogState = "cold" | "fresh" | "stale" | "unavailable" | "incompatible";
-export type DesktopState = "connecting" | "online" | "offline" | "incompatible";
+export type DesktopState = "connecting" | "online" | "polling" | "offline" | "incompatible";
 export type LiveFreshness = "none" | "fresh" | "stale";
 
 export interface KeyPresentationInput {
