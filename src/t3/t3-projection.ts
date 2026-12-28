@@ -20,8 +20,28 @@ export function eligible(item: T3Thread): boolean {
   return !item.deletedAt && !item.archivedAt && !isSubagent(item);
 }
 export function activeThread(threads: Iterable<T3Thread>): T3Thread | null {
-  return [...threads].filter((item) => eligible(item) && timestamp(item.lastVisitedAt) > 0)
-    .sort((a, b) => timestamp(b.lastVisitedAt) - timestamp(a.lastVisitedAt) || a.id.localeCompare(b.id))[0] ?? null;
+  // Server-only clients report a separate open clock. lastVisitedAt is
+  // the read watermark and can even go backwards on "mark unread".
+  let opened: T3Thread | null = null;
+  let visited: T3Thread | null = null;
+  let latestOpen = 0;
+  let latestVisit = 0;
+  let hasOpens = false;
+  for (const item of threads) {
+    if (!eligible(item)) continue;
+    const time = record(item.opens).openedAt;
+    if (item.opens !== undefined) hasOpens = true;
+    if (typeof time === "number" && Number.isFinite(time) && time > 0) {
+      if (time > latestOpen) { opened = item; latestOpen = time; }
+      else if (time === latestOpen) opened = null;
+    }
+    if (!hasOpens) {
+      const read = timestamp(item.lastVisitedAt);
+      if (read > latestVisit) { visited = item; latestVisit = read; }
+      else if (read === latestVisit) visited = null;
+    }
+  }
+  return hasOpens ? opened : visited;
 }
 export function threadStatus(item: T3Thread): TaskStatus {
   const request = record(item.pendingRuntimeRequest);

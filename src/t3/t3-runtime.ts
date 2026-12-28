@@ -6,24 +6,27 @@ import type { TaskId } from "../catalog/catalog-projection.ts";
 import type { LiveTaskRecord } from "../desktop-ipc/chatgpt-desktop-ipc-adapter.ts";
 import { taskTransitionNotification } from "../notifications/task-transition-notification.ts";
 import type { TaskNotifier } from "../notifications/mac-task-notifier.ts";
-import { renderModelKeyDataUrl } from "../rendering/model-key-renderer.ts";
+import { renderModelKeyDataUrl, type ModelKeyRenderInput } from "../rendering/model-key-renderer.ts";
 import { createKeySnapshot } from "../runtime/key-snapshot.ts";
 import { TaskKeyRegistry, type TaskKeyActionPort } from "../runtime/task-key-registry.ts";
 import { renderSnapshotDataUrl } from "../runtime/task-key-render-queue.ts";
 import { FastModeKeyAnimator } from "../runtime/fast-mode-key-animator.ts";
+import { ModelKeyAnimator } from "../runtime/model-key-animator.ts";
 import { DEFAULT_TASK_KEY_APPEARANCE, normalizeTaskKeyAppearanceSettings, type TaskKeySettings } from "../settings/task-key-settings.ts";
 import type { ModelKeySettings } from "../settings/model-key-settings.ts";
 import { record, records, T3Client } from "./t3-client.ts";
 import { loadCredentials, pairT3, saveCredentials, T3PairingRequired, type T3Credentials } from "./t3-session.ts";
 import { localSidebarScopeReader, scopedProjectIds, type T3SidebarScope } from "./t3-sidebar-scope.ts";
+import type { T3WindowReader, T3WindowTarget } from "./t3-window.ts";
 import { activeThread, eligible, isSubagent, modelOptions, modelsFromConfig, selections, taskFeed, taskKey, thread, threadLink, threadStatus, timestamp, type T3Model, type T3Thread } from "./t3-projection.ts";
 
 interface KeyPort { id: string; setImage(image: string): Promise<void>; showAlert(): Promise<void> }
-interface ModelEntry { action: KeyPort; settings: ModelKeySettings; image: string; tail: Promise<unknown> }
+interface ModelEntry { settings: ModelKeySettings; animator: ModelKeyAnimator }
 interface Gesture { taskId: TaskId | null; timer: ReturnType<typeof setTimeout>; held: boolean; double: boolean }
 export type T3RuntimeClient = Pick<T3Client, "environmentId" | "version" | "connect" | "close" | "rpc" | "http" | "subscribe">
   & { readonly shellThreadFamilies?: boolean };
 interface T3RuntimeOptions {
+  readWindow?: T3WindowReader;
   loadCredentials(): Promise<T3Credentials | null>;
   readSidebarScope(environmentId: string): Promise<T3SidebarScope | null>;
   createClient(credentials: T3Credentials, disconnected: () => void): T3RuntimeClient;
@@ -35,6 +38,10 @@ export class T3Runtime {
   #fast = new Map<string, FastModeKeyAnimator>();
   #inspectors = new Set<string>();
   #threads = new Map<string, T3Thread>();
+  #window: T3WindowTarget = { kind: "unavailable" };
+  #windowPoll: ReturnType<typeof setInterval> | null = null;
+  #windowRequest: Promise<T3WindowTarget> | null = null;
+  #recent: T3Thread | null | undefined;
   #projects = new Map<string, Record<string, unknown>>();
   #projection: {
     feed: ReturnType<typeof taskFeed>;
@@ -83,11 +90,14 @@ export class T3Runtime {
   attachModelKeyAction(action: KeyPort, settings: ModelKeySettings): void {
     const existing = this.#models.get(action.id);
     if (existing) existing.settings = settings;
-    else this.#models.set(action.id, { action, settings, image: "", tail: Promise.resolve() });
+    else this.#models.set(action.id, { settings, animator: new ModelKeyAnimator(action) });
     this.#start(); this.#render();
   }
   updateModelKeySettings(action: KeyPort, settings: ModelKeySettings): void { this.attachModelKeyAction(action, settings); }
-  detachModelKeyAction(id: string): void { this.#models.delete(id); this.#inspectors.delete(id); this.#stopIfUnused(); }
+  detachModelKeyAction(id: string): void {
+    this.#models.get(id)?.animator.dispose();
+    this.#models.delete(id); this.#inspectors.delete(id); this.#stopIfUnused();
+  }
   attachFastModeAction(action: KeyPort): void {
     if (!this.#fast.has(action.id)) this.#fast.set(action.id, new FastModeKeyAnimator(action));
     this.#start(); this.#render();
@@ -105,12 +115,55 @@ export class T3Runtime {
     if (!this.#tick) this.#tick = setInterval(() => this.#render(), 15_000);
     if (!this.#client && !this.#connecting && !this.#retry && !this.#needsPairing) void this.#connect();
   }
-  #stopIfUnused(): void { if (!this.#registry.size && !this.#models.size && !this.#fast.size) this.shutdown(); }
+  #stopIfUnused(): void {
+    if (!this.#models.size && !this.#fast.size) this.#stopWindowPoll();
+    if (!this.#registry.size && !this.#models.size && !this.#fast.size) this.shutdown();
+  }
+  #stopWindowPoll(): void {
+    if (this.#windowPoll) clearInterval(this.#windowPoll);
+    this.#windowPoll = null;
+    this.#windowRequest = null;
+    this.#window = { kind: "unavailable" };
+    this.#recent = undefined;
+  }
+
+  #target(): T3Thread | null {
+    if (!this.#online) return null;
+    if (!this.#options.readWindow || this.#window.kind === "no-desktop") {
+      if (this.#recent === undefined) this.#recent = activeThread(this.#threads.values());
+      return this.#recent;
+    }
+    // A draft, a modal or another server must never redirect a press to a
+    // previously visited thread on this server.
+    if (this.#window.kind !== "thread" || this.#window.environmentId !== this.#environmentId) return null;
+    const item = this.#threads.get(this.#window.threadId);
+    return item && eligible(item) ? item : null;
+  }
+
+  async #refreshWindow(press = false): Promise<T3Thread | null> {
+    if (!this.#online || (!this.#models.size && !this.#fast.size)) return null;
+    if (!this.#options.readWindow) return this.#target();
+    if (this.#windowRequest && !press) return null;
+    // A press supersedes an in-flight passive read. The identity check also
+    // discards replies from a previous connection or removed profile.
+    const request = this.#options.readWindow().catch(() => ({ kind: "unavailable" } as const));
+    this.#windowRequest = request;
+    const window = await request;
+    if (request !== this.#windowRequest) return null;
+    this.#windowRequest = null;
+    const previous = this.#target();
+    const previousKind = this.#window.kind;
+    this.#window = window;
+    const item = this.#target();
+    if (previous !== item || previousKind !== window.kind) this.#renderModelControls();
+    return item;
+  }
   #stopScopePoll(): void {
     if (this.#scopePoll) clearInterval(this.#scopePoll);
     this.#scopePoll = null;
   }
   #disconnect(): void {
+    this.#stopWindowPoll();
     this.#stopScopePoll();
     if (this.#hydration) clearTimeout(this.#hydration); this.#hydration = null;
     ++this.#generation; this.#connecting = false; this.#online = false;
@@ -120,6 +173,7 @@ export class T3Runtime {
     for (const id of new Set([...this.#gestures.keys(), ...this.#taps.keys()])) this.#clearGesture(id);
   }
   shutdown(): void {
+    for (const entry of this.#models.values()) entry.animator.dispose();
     this.#disconnect(); this.#registry.clear(); this.#models.clear(); this.#inspectors.clear();
     for (const animator of this.#fast.values()) animator.dispose();
     this.#fast.clear();
@@ -237,6 +291,7 @@ export class T3Runtime {
         const previous = this.#threads.get(item.id);
         this.#threads.set(item.id, item);
         this.#notify(previous, item);
+        if (record(previous?.opens).openedAt !== record(item.opens).openedAt) void this.#refreshWindow();
       }
     } else if (event.kind === "thread.removed") {
       if (!this.#threads.delete(String(event.threadId))) return;
@@ -286,25 +341,27 @@ export class T3Runtime {
       highlightedTaskIds: new Set([...this.#highlighted].filter(([, until]) => until > Date.now()).map(([key]) => key)),
     });
   }
-  #modelImage(entry: ModelEntry): string {
-    const active = activeThread(this.#threads.values());
+  #modelInput(entry: ModelEntry): ModelKeyRenderInput {
+    const active = this.#target();
     const selection = record(active?.modelSelection);
     const model = this.#catalog.find((model) => model.model === entry.settings.model);
-    return renderModelKeyDataUrl({ settings: entry.settings, modelLabel: model?.slug ?? entry.settings.model,
+    return { settings: entry.settings, modelLabel: model?.slug ?? entry.settings.model,
       offline: !this.#online, active: this.#online && !!model && selection.instanceId === model.instanceId && selection.model === model.slug
-        && String(selections(selection.options).find((item) => item.id === model.effortId)?.value ?? model.defaultReasoningEffort) === entry.settings.effort });
+        && String(selections(selection.options).find((item) => item.id === model.effortId)?.value ?? model.defaultReasoningEffort) === entry.settings.effort };
   }
   #render(): void {
     this.#projection = null;
+    this.#recent = undefined;
     this.#registry.render((settings) => this.#snapshot(settings));
-    for (const entry of this.#models.values()) {
-      const image = this.#modelImage(entry);
-      if (image !== entry.image) {
-        entry.image = image;
-        entry.tail = entry.tail.catch(() => undefined).then(() => this.#models.get(entry.action.id) === entry ? entry.action.setImage(image) : undefined)
-          .catch(() => { entry.image = ""; });
-      }
+    if (!this.#online) this.#stopWindowPoll();
+    else if (this.#options.readWindow && !this.#windowPoll && (this.#models.size || this.#fast.size)) {
+      this.#windowPoll = setInterval(() => { void this.#refreshWindow(); }, 1_500);
+      void this.#refreshWindow();
     }
+    this.#renderModelControls();
+  }
+  #renderModelControls(): void {
+    for (const entry of this.#models.values()) entry.animator.render(this.#modelInput(entry));
     if (this.#fast.size) {
       const fast = this.#fastOption();
       const state = fast ? fast.enabled ? "fast" : "standard" : "unknown";
@@ -316,7 +373,8 @@ export class T3Runtime {
     for (const id of this.#inspectors) {
       const model = this.#models.get(id);
       if (model) void this.send({ type: "fingertip-model-state", actionId: id, models: this.#catalog.map((entry) => ({ model: entry.model, displayName: entry.displayName, defaultReasoningEffort: entry.defaultReasoningEffort, isDefault: entry.isDefault, supportedReasoningEfforts: entry.supportedReasoningEfforts.map((effort) => ({ ...effort })) })),
-        loading: this.#connecting, error: this.#error || null, preview: this.#modelImage(model), activeThreadId: this.#online ? activeThread(this.#threads.values())?.id ?? null : null }).catch(() => undefined);
+        loading: this.#connecting, error: this.#error || null, preview: renderModelKeyDataUrl(this.#modelInput(model)), activeThreadId: this.#target()?.id ?? null,
+        ...(this.#options.readWindow && this.#online ? { t3Target: this.#window.kind } : {}) }).catch(() => undefined);
       const task = this.#registry.get(id);
       if (task) void this.send({ type: "fingertip-state", actionId: id, preview: renderSnapshotDataUrl(this.#snapshot(task.settings)), appearance: this.#appearance,
         customSounds: this.#customSounds, connection: { code: this.#online ? "ready" : "offline", label: this.#error || "T3 Code connected", appVersion: this.#client?.version ?? "", codexVersion: "", retrySeconds: this.#retry ? 5 : 0 },
@@ -381,21 +439,45 @@ export class T3Runtime {
     const client = this.#client; if (!client || !this.#online) return false;
     await client.rpc("orchestration.dispatchCommand", { type: "thread.model-selection.set", commandId: randomUUID(), threadId: item.id,
       modelSelection: { instanceId: model.instanceId, model: model.slug, options } });
-    const snapshot = record(await client.http(`/api/orchestration/threads/${encodeURIComponent(item.id)}/bounded`));
-    const selected = record(record(record(snapshot.projection).thread).modelSelection);
-    return client === this.#client && this.#online && selected.instanceId === model.instanceId && selected.model === model.slug
-      && options.every((option) => selections(selected.options).some((current) => current.id === option.id && current.value === option.value));
+    if (client !== this.#client || !this.#online) return false;
+    let confirmed: Record<string, unknown> | undefined;
+    if (client.shellThreadFamilies) {
+      // Read back just the shell, without downloading a long transcript.
+      const family = record(await client.rpc("orchestration.getThreadFamily", { threadId: item.id }));
+      confirmed = records(family.threads).find((row) => row.id === item.id);
+    } else {
+      const snapshot = record(await client.http(`/api/orchestration/threads/${encodeURIComponent(item.id)}/bounded`));
+      confirmed = record(record(snapshot.projection).thread);
+    }
+    if (client !== this.#client || !this.#online || !confirmed || (confirmed.id !== undefined && confirmed.id !== item.id)) return false;
+    const selected = record(confirmed.modelSelection);
+    if (selected.instanceId !== model.instanceId || selected.model !== model.slug
+      || !options.every((option) => selections(selected.options).some((current) => current.id === option.id && current.value === option.value))) return false;
+    // The shell notification may follow the readback. Never overwrite an
+    // intervening update or resurrect a thread that has since been removed.
+    if (this.#threads.get(item.id) === item) {
+      this.#threads.set(item.id, { ...item, modelSelection: selected });
+      this.#recent = undefined;
+      this.#renderModelControls();
+    }
+    return true;
   }
   async pressModelKey(id: string): Promise<boolean> {
-    const entry = this.#models.get(id); const item = activeThread(this.#threads.values());
-    if (!entry || !item || !this.#online) return false;
+    const entry = this.#models.get(id);
+    if (!entry || !this.#online) return false;
     const { model: key, effort } = entry.settings;
+    const item = await this.#refreshWindow(true);
+    if (!item || this.#models.get(id) !== entry || this.#target() !== item) return false;
     const model = this.#catalog.find((candidate) => candidate.model === key);
     if (!model || (model.supportedReasoningEfforts.length ? !model.supportedReasoningEfforts.some((value) => value.reasoningEffort === effort) : effort !== "")) return false;
-    return this.#setSelection(item, model, modelOptions(model, record(item.modelSelection).options, effort));
+    const success = await this.#setSelection(item, model, modelOptions(model, record(item.modelSelection).options, effort));
+    if (success && this.#target()?.id === item.id && entry.settings.model === key && entry.settings.effort === effort) {
+      entry.animator.confirm();
+    }
+    return success;
   }
   #fastOption() {
-    const item = activeThread(this.#threads.values()); if (!item) return null;
+    const item = this.#target(); if (!item) return null;
     const selection = record(item.modelSelection);
     const model = this.#catalog.find((model) => model.instanceId === selection.instanceId && model.slug === selection.model);
     if (!model) return null;
@@ -408,7 +490,8 @@ export class T3Runtime {
     return { item, model, id, enabled: id === "fastMode" ? value === true : value === "priority" };
   }
   async pressFastMode(): Promise<boolean> {
-    const fast = this.#fastOption(); if (!fast || !this.#online) return false;
+    const item = await this.#refreshWindow(true);
+    const fast = this.#fastOption(); if (!fast || fast.item !== item || !this.#online) return false;
     const options = selections(record(fast.item.modelSelection).options).filter((option) => option.id !== fast.id);
     options.push({ id: fast.id, value: fast.id === "fastMode" ? !fast.enabled : fast.enabled ? "default" : "priority" });
     try { return await this.#setSelection(fast.item, fast.model, options); } catch { return false; }

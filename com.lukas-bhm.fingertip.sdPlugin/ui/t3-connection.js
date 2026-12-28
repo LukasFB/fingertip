@@ -21,7 +21,7 @@
         <button id="t3-pair" type="button">Connect all T3 keys</button>
         <div class="helper" style="margin-top:8px">Create a pairing link in that same T3 instance. Changing this connection applies to every T3 key.</div>
       </div>
-      <div class="helper" style="margin-top:8px">Queue and Git-diff badges currently remain Codex-only. Model / Fast Mode use the most recently visited thread (single window).</div>
+      <div class="helper" style="margin-top:8px">Queue and Git-diff badges currently remain Codex-only. Model and Fast Mode follow the selected T3 Code window.</div>
     </div></div>`;
   first.before(container);
   for (const button of document.querySelectorAll("[data-tab-button]")) button.addEventListener("click", () => { container.hidden = button.dataset.tabButton !== "general"; });
