@@ -50,17 +50,12 @@ export class ModelKeyAction extends SingletonAction<PersistedModelKeySettings> {
   }
 
   override async onKeyDown(event: KeyDownEvent<PersistedModelKeySettings>): Promise<void> {
-    let succeeded = false;
     try {
-      succeeded = await this.runtime.pressModelKey(event.action.id);
+      if (await this.runtime.pressModelKey(event.action.id)) return;
     } catch {
-      // A failed asynchronous desktop request must still give key feedback.
+      // Rejected and declined changes use the same warning.
     }
-    if (succeeded) {
-      await event.action.showOk().catch(() => undefined);
-    } else {
-      await event.action.showAlert().catch(() => undefined);
-    }
+    await event.action.showAlert().catch(() => undefined);
   }
 
   override onPropertyInspectorDidAppear(event: PropertyInspectorDidAppearEvent<PersistedModelKeySettings>): void {

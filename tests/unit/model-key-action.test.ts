@@ -37,7 +37,7 @@ async function modelAction(press: ModelKeyRuntime["pressModelKey"]): Promise<Loa
 }
 
 for (const result of ["success", "declined", "rejected"] as const) {
-  test(`model action gives visible feedback when the desktop request is ${result}`, async () => {
+  test(`model action suppresses the green check and keeps error feedback on ${result}`, async () => {
     let pressed: string | null = null;
     const action = await modelAction(async (id) => {
       pressed = id;
@@ -52,7 +52,7 @@ for (const result of ["success", "declined", "rejected"] as const) {
       async showAlert() { alerts += 1; },
     } });
     assert.equal(pressed, "chosen-key");
-    assert.equal(confirmations, result === "success" ? 1 : 0);
+    assert.equal(confirmations, 0);
     assert.equal(alerts, result === "success" ? 0 : 1);
   });
 }

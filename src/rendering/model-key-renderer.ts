@@ -6,6 +6,7 @@ export interface ModelKeyRenderInput {
   readonly modelLabel?: string;
   readonly offline?: boolean;
   readonly active?: boolean;
+  readonly pulse?: number;
 }
 
 function escapeXml(value: string): string {
@@ -71,8 +72,17 @@ export function renderModelKeySvg(input: ModelKeyRenderInput): string {
   const model = settings.model ? input.modelLabel?.trim() || settings.model : "Choose model";
   const effort = settings.effort || (settings.model ? "Default" : "Thinking");
   const position = { x, anchor, color };
+  const pulse = input.active && !input.offline ? input.pulse ?? 0 : 0;
+  // Layer translucent strokes behind the labels so the glow also works on
+  // Stream Deck renderers without SVG filter support.
+  const glow = pulse > 0 ? `<g data-animation="model-pulse" fill="none" stroke="${color === "#ffffff" ? "#86d9ff" : "#1266b5"}">
+    <rect x="7.5" y="7.5" width="57" height="57" rx="4" stroke-width="7" opacity="${pulse * 0.05}"/>
+    <rect x="6.5" y="6.5" width="59" height="59" rx="4" stroke-width="5" opacity="${pulse * 0.08}"/>
+    <rect x="5.75" y="5.75" width="60.5" height="60.5" rx="4" stroke-width="3.5" opacity="${pulse * 0.13}"/>
+    <rect x="5" y="5" width="62" height="62" rx="4" stroke-width="2" opacity="${pulse * 0.23}"/>
+  </g>` : "";
   return `<svg xmlns="http://www.w3.org/2000/svg" width="144" height="144" viewBox="0 0 72 72">
-  <rect width="72" height="72" rx="8" fill="${settings.backgroundColor}"/>
+  <rect width="72" height="72" rx="8" fill="${settings.backgroundColor}"/>${glow}
   ${renderLabel(model, { ...position, fontSize: settings.modelFontSize, y: 30, weight: 700, kind: "model" })}
   <path d="M6 39H66" fill="none" stroke="${color}" stroke-opacity=".24" stroke-width=".5"/>
   ${renderLabel(effort, { ...position, fontSize: settings.effortFontSize, y: 54, weight: 500, kind: "effort" })}
