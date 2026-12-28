@@ -19,7 +19,10 @@ import {
   type TaskNotificationStatus,
 } from "../settings/task-key-settings.ts";
 
-type TaskRuntime = Pick<FingertipRuntime, "normalizeSettings" | "attachAction" | "detachAction" | "updateSettings" | "keyDown" | "keyUp" | "propertyInspectorDidAppear" | "propertyInspectorDidDisappear" | "retryNow" | "importCustomSound" | "previewSound"> & { pairT3?(link: string, serverAddress?: string): void };
+type TaskRuntime = Pick<FingertipRuntime, "normalizeSettings" | "attachAction" | "detachAction" | "updateSettings" | "keyDown" | "keyUp" | "propertyInspectorDidAppear" | "propertyInspectorDidDisappear" | "importCustomSound" | "previewSound"> & {
+  retryNow(actionId: string): void;
+  pairT3?(link: string, serverAddress?: string): void;
+};
 
 type PersistedTaskKeySettings = JsonObject & Partial<TaskKeySettings>;
 
@@ -104,7 +107,7 @@ export class TaskKeyAction extends SingletonAction<PersistedTaskKeySettings> {
       this.#runtime.pairT3?.(event.payload.link, typeof event.payload.serverAddress === "string" ? event.payload.serverAddress : undefined); return;
     }
     const received = command(event.payload);
-    if (received?.name === "retry-now") this.#runtime.retryNow();
+    if (received?.name === "retry-now") this.#runtime.retryNow(event.action.id);
     if (received?.name === "import-custom-sound" && received.status !== undefined) {
       void this.#runtime.importCustomSound(received.status);
     }

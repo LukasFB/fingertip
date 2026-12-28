@@ -8,6 +8,7 @@ import {
   AppServerProtocolError,
   AppServerRequestError,
 } from "../catalog/app-server-catalog-client.ts";
+import { confirmsUnread, readTurnActivity, type AppServerTaskStatus } from "../catalog/app-server-task-status.ts";
 import { parseTaskId, type TaskId } from "../catalog/catalog-projection.ts";
 import { type CatalogTask } from "../catalog/task-feed.ts";
 import { CatalogCompatibilityTracker } from "../catalog/catalog-compatibility.ts";
@@ -21,6 +22,7 @@ import {
   type CatalogView,
 } from "../catalog/task-catalog-service.ts";
 import { ChatGptBundleResolver, type ResolvedChatGptBundle } from "../chatgpt/chatgpt-bundle-resolver.ts";
+import { COMPOSER_EFFORTS, type ComposerCommand, type ComposerPort, type ComposerResult } from "../chatgpt/chatgpt-composer.ts";
 import { ChatGptNavigationPort } from "../chatgpt/chatgpt-navigation-port.ts";
 import {
   diagnosticLabel,
@@ -28,7 +30,7 @@ import {
 } from "../diagnostics/safe-diagnostics.ts";
 import { ChatGptDesktopIpcAdapter, type LiveTaskRecord } from "../desktop-ipc/chatgpt-desktop-ipc-adapter.ts";
 import { discoverModels, type ModelCatalogEntry } from "../models/model-catalog.ts";
-import { renderModelKeyDataUrl } from "../rendering/model-key-renderer.ts";
+import { renderModelKeyDataUrl, type ModelKeyRenderInput } from "../rendering/model-key-renderer.ts";
 import type { ModelKeySettings } from "../settings/model-key-settings.ts";
 import { MacTaskNotifier, type TaskNotifier } from "../notifications/mac-task-notifier.ts";
 import type { FastModeVisualState } from "../rendering/fast-mode-key-renderer.ts";
@@ -43,6 +45,7 @@ import {
 } from "../settings/task-key-settings.ts";
 import { createKeySnapshot, type KeySnapshot } from "./key-snapshot.ts";
 import { FastModeKeyAnimator } from "./fast-mode-key-animator.ts";
+import { ModelKeyAnimator } from "./model-key-animator.ts";
 import type { DesktopState } from "./key-presentation.ts";
 import { TaskKeyRegistry, type TaskKeyActionPort } from "./task-key-registry.ts";
 import { renderSnapshotDataUrl } from "./task-key-render-queue.ts";
@@ -77,17 +80,16 @@ interface FastModeEntry {
 }
 
 interface ConfiguredModelKeyEntry {
-  readonly action: ModelKeyActionPort;
+  readonly animator: ModelKeyAnimator;
+  readonly legacyFamily: string | undefined;
   settings: ModelKeySettings;
-  lastImage: string;
-  pendingImage: string | null;
-  rendering: boolean;
 }
 
 export interface CatalogClientLifecyclePort extends CatalogRpcPort {
   start(): Promise<void>;
   stop(): Promise<void>;
   readThread?(input: { readonly threadId: string }): Promise<unknown>;
+  markThreadUnread?(input: { readonly threadId: string; readonly expectedRevision: string }): Promise<unknown>;
   readThreadGoal?(input: { readonly threadId: string }): Promise<unknown>;
   listModels?(input: { readonly limit: number; readonly cursor?: string }): Promise<unknown>;
 }
@@ -106,11 +108,13 @@ function hasOngoingGoal(value: unknown): boolean {
 }
 
 interface RuntimeOptions {
+  readonly composer: ComposerPort | undefined;
   readonly bundleResolver: ChatGptBundleResolver;
   readonly desktopIpc: ChatGptDesktopIpcAdapter;
   readonly navigation: ChatGptNavigationPort;
   readonly propertyInspector: PropertyInspectorPort;
   readonly catalogClientFactory: (binaryPath: string) => CatalogClientLifecyclePort;
+  readonly readTurnActivity: (ids: readonly TaskId[]) => Promise<ReadonlyMap<TaskId, boolean>>;
   readonly readWorkspaceMetadata: () => Promise<WorkspaceMetadata>;
   readonly watchWorkspaceMetadata: (onChange: () => void) => () => void;
   readonly random: () => number;
@@ -136,7 +140,8 @@ export class FingertipRuntime {
   readonly #registry: TaskKeyRegistry;
   readonly #catalogCompatibility = new CatalogCompatibilityTracker();
   readonly #live = new Map<string, LiveTaskRecord>();
-  readonly #pendingDoneNotifications = new Map<string, LiveTaskRecord>();
+  #polled = new Map<string, AppServerTaskStatus>();
+  readonly #pendingDoneNotifications = new Map<string, LiveTaskRecord | AppServerTaskStatus>();
   readonly #modelKeyActions = new Map<string, ConfiguredModelKeyEntry>();
   readonly #modelInspectorConsumers = new Set<string>();
   readonly #fastModeActions = new Map<string, FastModeEntry>();
@@ -152,6 +157,7 @@ export class FingertipRuntime {
   #catalogClient: CatalogClientLifecyclePort | null = null;
   #catalogService: TaskCatalogService | null = null;
   #catalogStartGeneration: number | null = null;
+  #catalogStarting: Promise<void> | null = null;
   #catalogStopped: Promise<void> | null = null;
   readonly #catalogClientStops = new WeakMap<CatalogClientLifecyclePort, Promise<void>>();
   #catalogTimer: ReturnType<typeof setTimeout> | null = null;
@@ -186,14 +192,20 @@ export class FingertipRuntime {
   #modelCatalogRequest: Promise<void> | null = null;
   #modelCatalogTimer: ReturnType<typeof setTimeout> | null = null;
   #modelsRefreshedAt: number | null = null;
+  #composerState: ComposerResult | null = null;
+  #composerRequest: ComposerCommand | null = null;
+  #waitingForModels = false;
+  #composerTimer: ReturnType<typeof setTimeout> | null = null;
 
   constructor(options: Partial<RuntimeOptions> & Pick<RuntimeOptions, "propertyInspector">) {
     this.#options = {
+      composer: options.composer,
       bundleResolver: options.bundleResolver ?? new ChatGptBundleResolver(),
       desktopIpc: options.desktopIpc ?? new ChatGptDesktopIpcAdapter(),
       navigation: options.navigation ?? new ChatGptNavigationPort(),
       propertyInspector: options.propertyInspector,
       catalogClientFactory: options.catalogClientFactory ?? ((binaryPath) => new AppServerCatalogClient(binaryPath)),
+      readTurnActivity: options.readTurnActivity ?? ((ids) => readTurnActivity(path.join(os.homedir(), ".codex"), ids)),
       readWorkspaceMetadata: options.readWorkspaceMetadata ?? (() => {
         const statePath = path.join(os.homedir(), ".codex", ".codex-global-state.json");
         return readWorkspaceMetadata(statePath);
@@ -212,6 +224,8 @@ export class FingertipRuntime {
       void this.#sendPropertyInspector(actionId);
     });
     this.#options.desktopIpc.onHealth((state) => {
+      if (state === "online") this.#polled.clear();
+      this.#syncComposer();
       this.#acceptDesktopState(state);
       this.#renderModelKeyActions();
       void this.#sendVisibleModelPropertyInspectors();
@@ -228,11 +242,7 @@ export class FingertipRuntime {
       if (record.status !== "done" || record.freshness !== "fresh") {
         this.#pendingDoneNotifications.delete(record.taskId);
       }
-      const feed = this.#catalogView.feed;
-      const observers = this.#registry.entries()
-        .filter((entry) => feed !== null && this.#taskForSettings(entry.settings, feed)?.id === record.taskId)
-        .map((entry) => ({ entry, taskSource: entry.settings.taskSource, taskPosition: entry.settings.taskPosition }));
-      const visibleTask = observers.length === 0 ? undefined : feed?.find((task) => task.id === record.taskId);
+      const observed = this.#observedTask(record.taskId);
       this.#live.set(record.taskId, record);
       if (record.facts.serviceTier !== undefined) {
         this.#knownServiceTiers.set(record.taskId, record.facts.serviceTier);
@@ -241,12 +251,7 @@ export class FingertipRuntime {
         this.#catalogView = this.#catalogService.rerank(this.#liveStatuses());
         this.#hydrateVisibleTaskStatuses();
       }
-      if (visibleTask !== undefined) {
-        void this.#notifyTaskTransition(previous, record, visibleTask.title, () => observers.some(
-          ({ entry, taskSource, taskPosition }) => this.#registry.get(entry.action.id) === entry
-            && entry.settings.taskSource === taskSource && entry.settings.taskPosition === taskPosition,
-        ));
-      }
+      if (observed !== null) void this.#notifyTaskTransition(previous, record, observed.title, observed.isStillObserved);
       if (!this.#retainLiveRecord(record.taskId)) this.#scheduleLiveExpiry(record.taskId);
       this.#renderAll();
     });
@@ -257,9 +262,26 @@ export class FingertipRuntime {
     this.#options.desktopIpc.onCatalogHint(() => this.#queueCatalogRefresh());
   }
 
+  #observedTask(taskId: TaskId) {
+    const feed = this.#catalogView.feed;
+    if (feed === null) return null;
+    const observers = this.#registry.entries()
+      .filter((entry) => this.#taskForSettings(entry.settings, feed)?.id === taskId)
+      .map((entry) => ({ entry, taskSource: entry.settings.taskSource, taskPosition: entry.settings.taskPosition }));
+    const task = observers.length === 0 ? undefined : feed.find((task) => task.id === taskId);
+    if (task === undefined) return null;
+    return {
+      title: task.title,
+      isStillObserved: () => observers.some(
+        ({ entry, taskSource, taskPosition }) => this.#registry.get(entry.action.id) === entry
+          && entry.settings.taskSource === taskSource && entry.settings.taskPosition === taskPosition,
+      ),
+    };
+  }
+
   async #notifyTaskTransition(
-    previous: LiveTaskRecord | undefined,
-    record: LiveTaskRecord,
+    previous: LiveTaskRecord | AppServerTaskStatus | undefined,
+    record: LiveTaskRecord | AppServerTaskStatus,
     taskTitle: string,
     isStillObserved: () => boolean,
   ): Promise<void> {
@@ -290,7 +312,7 @@ export class FingertipRuntime {
         if (!(error instanceof AppServerRequestError && error.code === -32601)) return;
       }
       if (isRecord(result) && isRecord(result.goal) && result.goal.status === "active") return;
-      const current = this.#live.get(record.taskId);
+      const current = this.#currentTaskRecords().get(record.taskId);
       if (!this.#running || generation !== this.#generation || client !== this.#catalogClient
         || this.#pendingDoneNotifications.get(record.taskId) !== record
         || current?.status !== "done" || current.freshness !== "fresh"
@@ -344,15 +366,18 @@ export class FingertipRuntime {
     this.#keyDownTaskIds.delete(actionId);
     this.#doubleTapTaskIds.delete(actionId);
     this.#registry.remove(actionId);
+    if (this.#registry.size === 0) this.#polled.clear();
     this.#scheduleShutdownIfUnused();
   }
 
-  attachModelKeyAction(action: ModelKeyActionPort, settings: ModelKeySettings): void {
+  attachModelKeyAction(action: ModelKeyActionPort, settings: ModelKeySettings, legacyFamily?: string): void {
+    this.#modelKeyActions.get(action.id)?.animator.dispose();
     this.#modelKeyActions.set(action.id, {
-      action, settings, lastImage: "", pendingImage: null, rendering: false,
+      animator: new ModelKeyAnimator(action), settings, legacyFamily,
     });
     this.#cancelShutdown();
     this.#ensureStarted();
+    this.#syncComposer();
     this.#renderModelKeyActions();
     this.#hydrateVisibleTaskStatuses();
     if (this.#models.length === 0) void this.refreshModelCatalog();
@@ -367,7 +392,9 @@ export class FingertipRuntime {
   }
 
   detachModelKeyAction(actionId: string): void {
+    this.#modelKeyActions.get(actionId)?.animator.dispose();
     this.#modelKeyActions.delete(actionId);
+    this.#syncComposer();
     this.#modelInspectorConsumers.delete(actionId);
     this.#hydrateVisibleTaskStatuses();
     this.#scheduleShutdownIfUnused();
@@ -399,6 +426,7 @@ export class FingertipRuntime {
     }
     this.#cancelShutdown();
     this.#ensureStarted();
+    this.#syncComposer();
     this.#renderFastModeActions();
     this.#hydrateVisibleTaskStatuses();
   }
@@ -406,30 +434,106 @@ export class FingertipRuntime {
   detachFastModeAction(actionId: string): void {
     this.#fastModeActions.get(actionId)?.animator.dispose();
     this.#fastModeActions.delete(actionId);
+    this.#syncComposer();
     this.#hydrateVisibleTaskStatuses();
     this.#scheduleShutdownIfUnused();
+  }
+
+  #usesComposer(): boolean {
+    return this.#options.composer !== undefined && this.#running && !this.#chatGptNotRunning
+      && this.#bundle?.running === true && this.#options.desktopIpc.state !== "online"
+      && (this.#modelKeyActions.size > 0 || this.#fastModeActions.size > 0);
+  }
+
+  #stopComposer(): void {
+    if (this.#composerTimer !== null) this.#options.clearTimer(this.#composerTimer);
+    this.#composerTimer = null;
+    this.#composerRequest = null;
+    this.#composerState = null;
+  }
+
+  #syncComposer(): void {
+    if (!this.#usesComposer()) return this.#stopComposer();
+    if (this.#composerTimer === null && this.#composerRequest === null) void this.#runComposer({ type: "read" });
+  }
+
+  async #runComposer(command: ComposerCommand): Promise<boolean> {
+    const port = this.#options.composer;
+    if (!port || !this.#usesComposer()) return false;
+    // A press supersedes a passive read. Never queue another change that
+    // could land in a different window after the first press completes.
+    if ((this.#waitingForModels && command.type !== "read")
+      || (this.#composerRequest && this.#composerRequest.type !== "read")) return false;
+    if (this.#composerTimer !== null) this.#options.clearTimer(this.#composerTimer);
+    this.#composerTimer = null;
+    this.#composerRequest = command;
+    const state = await port(command).catch(() => ({ status: "unavailable" } as const));
+    if (this.#composerRequest !== command || !this.#usesComposer()) return false;
+    this.#composerRequest = null;
+    this.#composerState = state;
+    this.#renderModelKeyActions();
+    this.#renderFastModeActions();
+    void this.#sendVisibleModelPropertyInspectors();
+    this.#composerTimer = this.#options.setTimer(() => {
+      this.#composerTimer = null;
+      this.#syncComposer();
+    }, state.status === "accessibility" ? 10_000 : 2_000);
+    return state.status === "ready";
+  }
+
+  #resolvedModelSettings(entry: ConfiguredModelKeyEntry): ModelKeySettings {
+    if (!entry.legacyFamily) return entry.settings;
+    const available = this.#models.find(({ model }) => model.endsWith(`-${entry.legacyFamily}`));
+    return { ...entry.settings, model: available?.model ?? "" };
   }
 
   async pressModelKey(actionId: string): Promise<boolean> {
     const generation = this.#generation;
     const entry = this.#modelKeyActions.get(actionId);
-    if (entry === undefined || !entry.settings.model || this.#options.desktopIpc.state !== "online") return false;
-    const { model, effort } = entry.settings;
+    if (entry === undefined) return false;
+    const saved = entry.settings;
+    if (!saved.model && !entry.legacyFamily) return false;
+    const composer = this.#usesComposer();
     const taskId = this.#options.desktopIpc.activeTaskId;
-    if (taskId === null) return false;
+    if (!composer && (taskId === null || this.#options.desktopIpc.state !== "online")) return false;
+    let target: string | undefined;
     if (this.#modelsRefreshedAt === null
+      || (composer && this.#modelCatalogLoading)
       || this.#options.now() - this.#modelsRefreshedAt >= MODEL_CATALOG_REFRESH_MS) {
-      await this.refreshModelCatalog();
+      if (composer) {
+        if (this.#waitingForModels || (this.#composerRequest && this.#composerRequest.type !== "read")) return false;
+        this.#waitingForModels = true;
+        try {
+          // A cold catalog can take longer than the first AX read. Capture
+          // the picker now and let the helper reject a replacement window.
+          const before = await this.#options.composer?.({ type: "read" }).catch(() => null);
+          if (before?.status !== "ready" || !before.target) return false;
+          target = before.target;
+          await this.#catalogStarting?.catch(() => undefined);
+          if (this.#generation !== generation || !this.#usesComposer()) return false;
+          if (this.#modelsRefreshedAt === null || this.#modelCatalogLoading
+            || this.#options.now() - this.#modelsRefreshedAt >= MODEL_CATALOG_REFRESH_MS) await this.refreshModelCatalog();
+        } finally {
+          this.#waitingForModels = false;
+        }
+      } else {
+        await this.refreshModelCatalog();
+      }
     }
     if (this.#modelsRefreshedAt === null || this.#modelCatalogLoading || this.#modelCatalogError !== null || generation !== this.#generation
-      || this.#options.desktopIpc.state !== "online") return false;
+      || (!composer && this.#options.desktopIpc.state !== "online")) return false;
+    const { model, effort } = entry.legacyFamily ? this.#resolvedModelSettings(entry) : saved;
     const available = this.#models.find((candidate) => candidate.model === model);
     if (available === undefined || (available.supportedReasoningEfforts.length > 0
       ? !available.supportedReasoningEfforts.some((candidate) => candidate.reasoningEffort === effort)
       : effort !== "")) return false;
     if (this.#modelKeyActions.get(actionId) !== entry) return false;
-    // Capture this press's selection and target once; later UI changes belong to the next press.
-    return this.#options.desktopIpc.setModelSelection(taskId, { model, effort: effort || null });
+    const success = composer
+      ? COMPOSER_EFFORTS.has(effort) && await this.#runComposer({ type: "model", model, effort, ...(target ? { target } : {}) })
+      : taskId !== null && await this.#options.desktopIpc.setModelSelection(taskId, { model, effort: effort || null });
+    if (success && !entry.legacyFamily && entry.settings === saved && generation === this.#generation
+      && (composer || taskId === this.#options.desktopIpc.activeTaskId)) entry.animator.confirm();
+    return success;
   }
 
   refreshModelCatalog(): Promise<void> {
@@ -492,6 +596,7 @@ export class FingertipRuntime {
   }
 
   async pressFastMode(): Promise<boolean> {
+    if (this.#usesComposer()) return this.#runComposer({ type: "toggle" });
     const generation = this.#generation;
     if (this.#options.desktopIpc.state !== "online") return false;
     const taskId = this.#options.desktopIpc.activeTaskId;
@@ -570,12 +675,7 @@ export class FingertipRuntime {
 
   retryNow(): void {
     if (!this.#running) return;
-    this.#ipcAttempt = 0;
-    this.#clearIpcRetry();
-    this.#options.desktopIpc.clearCompatibilityLatch();
-    this.#options.desktopIpc.stop();
-    this.#clearIpcRetry();
-    void this.#startIpc(this.#generation);
+    this.#restartServices(true);
     void this.#sendVisiblePropertyInspector();
   }
 
@@ -605,8 +705,12 @@ export class FingertipRuntime {
 
   applicationDidTerminate(): void {
     this.#chatGptNotRunning = true;
+    this.#stopComposer();
+    this.#polled.clear();
+    this.#clearIpcRetry();
     this.#options.desktopIpc.stop();
     this.#acceptDesktopState("offline", true);
+    this.#renderAll();
   }
 
   systemDidWake(): void {
@@ -616,6 +720,9 @@ export class FingertipRuntime {
   #restartServices(clearCompatibility: boolean): void {
     const shouldRun = this.#running;
     this.#running = false;
+    this.#stopComposer();
+    this.#bundle = null;
+    this.#polled.clear();
     this.#pendingDoneNotifications.clear();
     this.#chatGptNotRunning = false;
     this.#catalogAttempt = 0;
@@ -661,6 +768,8 @@ export class FingertipRuntime {
 
   shutdown(): void {
     this.#running = false;
+    this.#stopComposer();
+    this.#polled.clear();
     this.#pendingDoneNotifications.clear();
     this.#catalogRefreshGeneration = null;
     this.#catalogRefreshQueued = false;
@@ -698,6 +807,7 @@ export class FingertipRuntime {
     this.#stopWorkspaceMetadataWatch?.();
     this.#stopWorkspaceMetadataWatch = null;
     this.#registry.clear();
+    for (const entry of this.#modelKeyActions.values()) entry.animator.dispose();
     this.#modelKeyActions.clear();
     this.#modelInspectorConsumers.clear();
     for (const entry of this.#fastModeActions.values()) entry.animator.dispose();
@@ -720,6 +830,17 @@ export class FingertipRuntime {
     const entry = this.#registry.get(actionId);
     if (taskId === null) {
       await entry?.action.showAlert().catch(() => undefined);
+      return;
+    }
+    const polled = this.#polled.get(taskId);
+    if (polled !== undefined) {
+      // Revisions protect against marking a newer turn than the user saw.
+      // Never replay the gesture after a conflict or a timeout.
+      const result = await this.#catalogClient?.markThreadUnread?.({
+        threadId: taskId, expectedRevision: polled.readRevision,
+      }).catch(() => undefined);
+      if (!confirmsUnread(result)) await entry?.action.showAlert().catch(() => undefined);
+      this.#queueCatalogRefresh();
       return;
     }
     if (this.#options.desktopIpc.activeTaskId === taskId) {
@@ -807,7 +928,10 @@ export class FingertipRuntime {
   #scheduleIpcRetry(): void {
     if (this.#ipcTimer !== null || !this.#running || this.#chatGptNotRunning) return;
     const generation = this.#generation;
-    const delay = computeRetryDelayMs(this.#ipcAttempt, this.#options.random);
+    // Keep probing for a returning desktop connection without running the
+    // short retry loop on builds that only support app-server polling.
+    const delay = this.#polled.size > 0 || this.#composerState?.status === "ready"
+      ? 60_000 : computeRetryDelayMs(this.#ipcAttempt, this.#options.random);
     this.#ipcAttempt += 1;
     this.#ipcRetryAt = this.#options.now() + delay;
     this.#ipcTimer = this.#options.setTimer(() => {
@@ -873,6 +997,7 @@ export class FingertipRuntime {
       const bundle = await this.#options.bundleResolver.resolve();
       if (!this.#running || generation !== this.#generation) return;
       this.#bundle = bundle;
+      this.#syncComposer();
       this.#catalogCompatibility.observeFingerprint(bundle.fingerprint);
       this.#options.desktopIpc.setCompatibilityFingerprint(`${bundle.appVersion}\u0000${bundle.appBuild}`);
       if (this.#catalogCompatibility.incompatible) {
@@ -883,7 +1008,13 @@ export class FingertipRuntime {
       }
       client = this.#options.catalogClientFactory(bundle.binaryPath);
       this.#catalogClient = client;
-      await client.start();
+      const starting = client.start();
+      this.#catalogStarting = starting;
+      try {
+        await starting;
+      } finally {
+        if (this.#catalogStarting === starting) this.#catalogStarting = null;
+      }
       if (!this.#running || generation !== this.#generation) {
         await this.#stopCatalogClient(client);
         return;
@@ -947,6 +1078,8 @@ export class FingertipRuntime {
       this.#catalogAttempt = 0;
       this.#catalogCompatibility.recordSuccess();
       this.#options.desktopIpc.setCatalogTaskIds(new Set(this.#catalogView.feed?.map((task) => task.id) ?? []));
+      await this.#pollAppServerStatuses(service, generation);
+      if (!this.#running || generation !== this.#generation) return;
       this.#hydrateVisibleTaskStatuses();
       this.#reconcileLiveExpiry();
       await this.#refreshVisibleGoals(generation);
@@ -970,6 +1103,35 @@ export class FingertipRuntime {
     }
   }
 
+  async #pollAppServerStatuses(service: TaskCatalogService, generation: number): Promise<void> {
+    const canPoll = () => this.#running && generation === this.#generation && service === this.#catalogService
+      && this.#registry.size > 0 && this.#bundle?.running === true && !this.#chatGptNotRunning
+      && this.#desktopState !== "online";
+    if (!canPoll()) return;
+
+    const states = service.appServerStatuses();
+    if (states.length === 0 && this.#polled.size === 0) return;
+    const unloaded = states.filter((state) => state.needsTurnStatus).map((state) => state.taskId);
+    const activity = await this.#options.readTurnActivity(unloaded).catch(() => new Map<TaskId, boolean>());
+    if (!canPoll()) return;
+    const next = new Map<string, AppServerTaskStatus>();
+    for (const state of states) {
+      const active = activity.get(state.taskId);
+      if (state.needsTurnStatus && active === undefined) continue;
+      next.set(state.taskId, active ? Object.freeze({ ...state, status: "working" }) : state);
+    }
+    for (const taskId of this.#visibleTaskIds()) {
+      const previous = this.#polled.get(taskId);
+      const record = next.get(taskId);
+      if (record?.status !== "done") this.#pendingDoneNotifications.delete(taskId);
+      if (record === undefined || previous === undefined || previous.status === record.status) continue;
+      const observed = this.#observedTask(taskId);
+      if (observed !== null) void this.#notifyTaskTransition(previous, record, observed.title, observed.isStillObserved);
+    }
+    this.#polled = next;
+    this.#catalogView = service.rerank(this.#liveStatuses());
+  }
+
   #queueCatalogRefresh(): void {
     if (this.#catalogRefreshGeneration !== null) {
       this.#catalogRefreshQueued = true;
@@ -984,6 +1146,7 @@ export class FingertipRuntime {
     client: CatalogClientLifecyclePort | null,
   ): Promise<void> {
     if (!this.#running || generation !== this.#generation || this.#catalogClient !== client) return;
+    this.#polled.clear();
     const signature = catalogCompatibilitySignature(error);
     const incompatible = signature !== null && this.#catalogCompatibility.recordFailure(signature);
     await this.#stopCatalogClient(client);
@@ -1033,7 +1196,7 @@ export class FingertipRuntime {
       settings: selectionSettings,
       appearance: this.#appearance,
       catalog: this.#catalogView,
-      desktopState: this.#desktopState,
+      desktopState: this.#taskConnectionState(),
       liveByTaskId: this.#displayLiveRecords(),
       now: this.#options.now(),
       taskChangeStatsByTaskId: this.#taskChangeStatsByTaskId,
@@ -1084,65 +1247,44 @@ export class FingertipRuntime {
     }
   }
 
-  #modelKeyImage(entry: ConfiguredModelKeyEntry): string {
-    const model = this.#models.find((candidate) => candidate.model === entry.settings.model);
+  #modelKeyInput(entry: ConfiguredModelKeyEntry): ModelKeyRenderInput {
+    const settings = this.#resolvedModelSettings(entry);
+    const model = this.#models.find((candidate) => candidate.model === settings.model);
     const activeTaskId = this.#options.desktopIpc.activeTaskId;
     const live = activeTaskId == null ? undefined : this.#live.get(activeTaskId);
-    const active = this.#reportedDesktopState === "online"
+    const composer = this.#composerState?.status === "ready" ? this.#composerState : null;
+    const confirmed = this.#reportedDesktopState === "online"
       && this.#options.desktopIpc.state === "online"
-      && live?.freshness === "fresh"
-      && entry.settings.model !== ""
-      && live.facts.model === entry.settings.model
-      && live.facts.effort !== undefined
-      && (live.facts.effort ?? "") === entry.settings.effort;
-    return renderModelKeyDataUrl({
-      settings: entry.settings,
-      modelLabel: model?.displayName ?? entry.settings.model,
-      offline: this.#desktopState !== "online",
-      active,
-    });
+      && live?.freshness === "fresh" ? live.facts : composer;
+    return {
+      settings,
+      modelLabel: model?.displayName ?? settings.model,
+      offline: this.#desktopState !== "online" && !composer,
+      active: settings.model !== "" && confirmed?.model === settings.model
+        && confirmed.effort !== undefined && (confirmed.effort ?? "") === settings.effort,
+    };
   }
 
   #renderModelKeyActions(): void {
-    for (const entry of this.#modelKeyActions.values()) {
-      const image = this.#modelKeyImage(entry);
-      if (image === entry.lastImage && entry.pendingImage === null) continue;
-      entry.pendingImage = image;
-      if (!entry.rendering) void this.#flushModelKeyImage(entry);
-    }
-  }
-
-  async #flushModelKeyImage(entry: ConfiguredModelKeyEntry): Promise<void> {
-    entry.rendering = true;
-    try {
-      while (entry.pendingImage !== null && this.#modelKeyActions.get(entry.action.id) === entry) {
-        const image = entry.pendingImage;
-        entry.pendingImage = null;
-        try {
-          await entry.action.setImage(image);
-          entry.lastImage = image;
-        } catch {
-          entry.lastImage = "";
-          await entry.action.showAlert().catch(() => undefined);
-        }
-      }
-    } finally {
-      entry.rendering = false;
-    }
+    for (const entry of this.#modelKeyActions.values()) entry.animator.render(this.#modelKeyInput(entry));
   }
 
   #renderFastModeActions(): void {
     const taskId = this.#options.desktopIpc.activeTaskId;
+    const composer = this.#composerState?.status === "ready" ? this.#composerState : null;
     let state: FastModeVisualState = "unknown";
-    if (this.#desktopState === "online" && taskId !== null && this.#knownServiceTiers.has(taskId)) {
+    if (composer) {
+      if (composer.fast !== null) state = composer.fast ? "fast" : "standard";
+    } else if (this.#desktopState === "online" && taskId !== null && this.#knownServiceTiers.has(taskId)) {
       state = this.#knownServiceTiers.get(taskId) === "priority" ? "fast" : "standard";
     }
-    const signature = JSON.stringify({ taskId, state, desktopState: this.#desktopState });
+    const offline = this.#desktopState !== "online" && !composer;
+    const signature = JSON.stringify({ taskId, state, offline });
     for (const entry of this.#fastModeActions.values()) {
       entry.animator.render({
         signature,
         state,
-        offline: this.#desktopState !== "online",
+        offline,
       });
     }
   }
@@ -1190,7 +1332,7 @@ export class FingertipRuntime {
       moveActiveUnreadThreadsToTop: this.#appearance.moveActiveUnreadThreadsToTop,
     }, {
       catalogState: this.#catalogView.state,
-      desktopState: this.#desktopState,
+      desktopState: this.#taskConnectionState(),
       liveByTaskId: this.#displayLiveRecords(),
     });
   }
@@ -1241,17 +1383,25 @@ export class FingertipRuntime {
     );
   }
 
+  #taskConnectionState(): DesktopState {
+    return this.#polled.size > 0 ? "polling" : this.#desktopState;
+  }
+
+  #currentTaskRecords(): ReadonlyMap<string, LiveTaskRecord | AppServerTaskStatus> {
+    return this.#polled.size > 0 ? this.#polled : this.#live;
+  }
+
   #liveStatuses(): ReadonlyMap<string, LiveTaskRecord["status"]> {
-    return new Map([...this.#live].map(([taskId, record]) => [
+    return new Map([...this.#currentTaskRecords()].map(([taskId, record]) => [
       taskId,
       record.freshness === "fresh" ? record.status : "idle",
     ]));
   }
 
-  #displayLiveRecords(): ReadonlyMap<string, LiveTaskRecord> {
+  #displayLiveRecords(): ReadonlyMap<string, LiveTaskRecord | AppServerTaskStatus> {
     const retainLastSafeState = this.#desktopState === "online"
       && (this.#reportedDesktopState !== "online" || this.#desktopHydrationTimer !== null);
-    if (!retainLastSafeState) return this.#live;
+    if (!retainLastSafeState) return this.#currentTaskRecords();
     return new Map([...this.#live].map(([taskId, record]) => [
       taskId,
       record.freshness === "stale" ? Object.freeze({ ...record, freshness: "fresh" as const }) : record,
@@ -1305,16 +1455,20 @@ export class FingertipRuntime {
   async #sendModelPropertyInspector(actionId: string): Promise<void> {
     const entry = this.#modelKeyActions.get(actionId);
     if (entry === undefined || !this.#modelInspectorConsumers.has(actionId)) return;
+    const composer = this.#usesComposer();
     await this.#options.propertyInspector.send({
       type: "fingertip-model-state",
       actionId,
       models: this.#models.map((model) => ({ ...model,
-        supportedReasoningEfforts: model.supportedReasoningEfforts.map((effort) => ({ ...effort })),
+        supportedReasoningEfforts: model.supportedReasoningEfforts
+          .filter((effort) => !composer || COMPOSER_EFFORTS.has(effort.reasoningEffort))
+          .map((effort) => ({ ...effort })),
       })),
       loading: this.#modelCatalogLoading,
       error: this.#modelCatalogError,
-      preview: this.#modelKeyImage(entry),
+      preview: renderModelKeyDataUrl(this.#modelKeyInput(entry)),
       activeThreadId: this.#options.desktopIpc.activeTaskId ?? null,
+      ...(composer ? { composer: this.#composerState?.status ?? "connecting" } : {}),
     }).catch(() => undefined);
   }
 
@@ -1332,14 +1486,14 @@ export class FingertipRuntime {
       imageUpdateFailed: entry.queue.imageUpdateFailed,
       navigationFailed: entry.navigationFailed,
       catalogState: this.#catalogView.state,
-      desktopState: this.#desktopState,
+      desktopState: this.#taskConnectionState(),
       taskLiveFreshness: snapshot.kind === "task" ? snapshot.liveFreshness : "none",
-      chatGptNotRunning: this.#chatGptNotRunning,
+      chatGptNotRunning: this.#chatGptNotRunning || (this.#bundle?.running === false && this.#desktopState !== "online"),
     });
     const retrySeconds = Math.ceil(Math.max(
       0,
       (this.#catalogRetryAt ?? 0) - this.#options.now(),
-      (this.#ipcRetryAt ?? 0) - this.#options.now(),
+      this.#polled.size > 0 ? 0 : (this.#ipcRetryAt ?? 0) - this.#options.now(),
     ) / 1_000);
     await this.#options.propertyInspector.send({
       type: "fingertip-state",

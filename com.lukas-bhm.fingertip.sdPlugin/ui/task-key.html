@@ -293,7 +293,7 @@
     <label></label>
     <div>
       <button id="retry" type="button">Reconnect ChatGPT</button>
-      <div class="helper">Rebuilds the local ChatGPT socket connection. If it drops, Fingertip retries automatically with a short backoff.</div>
+      <div class="helper">Reconnects to the selected app and refreshes task status. If the connection drops, Fingertip retries automatically with a short backoff.</div>
     </div>
   </div>
   <div class="notice" data-tab="status" hidden>Dynamic Task status requires this key's custom image to be reset to Default.</div>
@@ -397,6 +397,7 @@
     }
 
     FingertipPI.onSettings((settings) => {
+      document.querySelector("#retry").textContent = settings.backend === "t3" ? "Reconnect T3 Code" : "Reconnect ChatGPT";
       source.value = settings.taskSource;
       moveActiveUnreadThreads.checked = settings.backend === "t3" || settings.moveActiveUnreadThreadsToTop;
       moveActiveUnreadThreads.disabled = settings.backend === "t3";

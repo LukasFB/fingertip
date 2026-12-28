@@ -111,15 +111,20 @@ A bright border marks keys whose model and thinking level match the active
 thread's confirmed settings. It follows thread and model changes automatically;
 unknown or stale settings and disconnected sessions have no active border.
 
-Press the key to update the currently active existing thread for its next turn.
-No prompt is sent. A success indication requires the app to acknowledge the
-request and report the matching settings through its live stream. Open an
-existing thread first; a new empty composer has no thread to receive settings.
-Add **Fast Mode** as a separate key if needed.
+Open the chat you want to change and press the key to set its model and
+thinking level for the next turn. Once the app confirms the change, the
+pressed key's border briefly glows blue. No prompt is sent. Add **Fast Mode** as
+a separate key to switch between standard and fast speed.
 
-The old Model Selector and its bundled XL profile have been removed. Replace
-an existing Model Selector launcher with an Agent Model key; no XL-specific
-layout or profile installation is required.
+On newer ChatGPT versions, keep the model picker visible in the main window.
+Allow Stream Deck under **System Settings → Privacy & Security → Accessibility**.
+The model key's **Status** tab shows whether Fingertip can reach the picker.
+The picker opens briefly on a press. Leave the menu closed between presses.
+
+Use Agent Model keys for new layouts. Existing XL Model Option keys select
+the first available model in their saved family in ChatGPT's catalog and
+keep their saved thinking level. The old Back key remains available on
+these profiles. Fingertip does not install a new selector profile.
 
 ## T3 Code
 
@@ -181,10 +186,17 @@ the shared settings. Queue and Git-diff badges are available for Codex only.
 
 ### Model and Fast Mode keys
 
-Model and Fast Mode keys target the eligible thread with the greatest
-`lastVisitedAt`. This deliberately assumes one window; multi-window focus
-tracking is not implemented. With no visited thread, the keys report failure
-instead of guessing. Models and reasoning choices come from T3's provider
+Model and Fast Mode keys follow the thread in the selected T3 Code window.
+Allow Stream Deck under **System Settings → Privacy & Security → Accessibility**.
+Fingertip reads the environment and thread IDs from the window's top-level
+route and checks them again on each press. Drafts, settings, pop-outs without
+a thread route and threads from another server have no target. The **Status**
+tab on an Agent Model key explains which target is available.
+
+When the desktop app isn't running, the keys use the paired server's latest
+open time (`opens.openedAt`). Only older servers without open records use
+`lastVisitedAt`. An ambiguous timestamp leaves the keys without a target.
+Models and reasoning choices come from T3's provider
 catalog. Fast Mode is enabled only when the selected model advertises a
 supported Fast Mode or priority service-tier option. Writes require both a
 successful command and matching server readback before reporting success.
@@ -217,10 +229,32 @@ Model discovery shares the existing catalog connection. Requests are queued
 and serialized so model refreshes cannot interrupt task or history queries.
 The desktop adapter supports current settings, read-state, and queue protocols,
 with legacy settings fallback for older app versions.
-Current read-state v3 requires the app's account and execution-host context.
+Desktop IPC read-state v3 requires the app's account and execution-host context.
 Until this connection observes a local read-state event, marking a task unread
 is unavailable; the plugin does not guess that context. Model changes are
 independent of this restriction.
+
+On ChatGPT builds without a desktop socket, including 26.1218.51550, Task
+keys poll the local app server about every two seconds while ChatGPT runs.
+Fingertip combines the read receipts in `thread/list` with the latest turn
+status from the read-only `thread_history_1.sqlite` index. This status check
+reads no message content. Holding a key marks the task unread using the
+observed receipt revision. A conflict requires another key press.
+
+Polling distinguishes Working, Done and Idle. Approval and input prompts
+can appear as Working when the server omits the corresponding flags.
+Reconnect refreshes both connections for ChatGPT keys.
+
+Model and Fast Mode keys use desktop IPC when connected. Otherwise, a
+bundled macOS helper checks the main ChatGPT window's model picker every
+two seconds while these keys are visible. It reads the model and effort
+labels and estimates the speed indicator from the space reserved for the
+lightning icon. An uncertain reading shows a gray bolt. A press checks
+the actual menu selection, including the Speed submenu on models with
+Ultrafast. Success requires matching feedback from the picker. The helper
+uses Accessibility actions and sends arrows and Escape only to the focused
+Power control. It never reads or types message text. This fallback depends
+on the current ChatGPT picker layout and English or German control labels.
 
 Read-state recovery also observes `electron-thread-read-state-v1` through the
 existing global-state watcher and catalog refresh. In ChatGPT/Codex

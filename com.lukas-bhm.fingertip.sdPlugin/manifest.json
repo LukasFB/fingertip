@@ -78,6 +78,40 @@
         }
       ],
       "PropertyInspectorPath": "ui/fast-mode.html"
+    },
+    {
+      "UUID": "com.lukas-bhm.fingertip.model-option",
+      "Name": "Model Option",
+      "Icon": "imgs/actions/model/action-list",
+      "Tooltip": "Selects a model from an existing XL profile.",
+      "Controllers": [
+        "Keypad"
+      ],
+      "UserTitleEnabled": false,
+      "SupportedInMultiActions": false,
+      "States": [
+        {
+          "Image": "imgs/actions/model/key"
+        }
+      ],
+      "VisibleInActionsList": false
+    },
+    {
+      "UUID": "com.lukas-bhm.fingertip.model-selector-back",
+      "Name": "Back",
+      "Icon": "imgs/actions/model/action-list",
+      "Tooltip": "Returns to the previous Stream Deck profile.",
+      "Controllers": [
+        "Keypad"
+      ],
+      "UserTitleEnabled": false,
+      "SupportedInMultiActions": false,
+      "States": [
+        {
+          "Image": "imgs/actions/model/key"
+        }
+      ],
+      "VisibleInActionsList": false
     }
   ]
 }

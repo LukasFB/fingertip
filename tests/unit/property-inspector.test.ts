@@ -92,13 +92,16 @@ test("manifest exposes configurable model and fast-mode keys without selector pr
   assert.equal(manifest.Category, "Fingertip Agent");
   assert.equal(manifest.CategoryIcon, "imgs/plugin/category-list");
   assert.equal(manifest.Profiles, undefined);
-  assert.deepEqual(manifest.Actions.map(({ UUID, Name }) => ({ UUID, Name })), [
+  const visible = manifest.Actions.filter((entry) => entry.VisibleInActionsList !== false);
+  assert.deepEqual(visible.map(({ UUID, Name }) => ({ UUID, Name })), [
     { UUID: "com.lukas-bhm.fingertip.task", Name: "Agent Task" },
     { UUID: "com.lukas-bhm.fingertip.model", Name: "Agent Model" },
     { UUID: "com.lukas-bhm.fingertip.fast-mode", Name: "Fast Mode" },
   ]);
   assert.equal(manifest.Actions[1]?.PropertyInspectorPath, "ui/model-key.html");
-  assert.equal(manifest.Actions.every((entry) => entry.VisibleInActionsList !== false), true);
+  assert.deepEqual(manifest.Actions.filter((entry) => entry.VisibleInActionsList === false).map(({ UUID }) => UUID), [
+    "com.lukas-bhm.fingertip.model-option", "com.lukas-bhm.fingertip.model-selector-back",
+  ]);
 });
 
 test("action-list icons are white SVGs with transparent backgrounds", async () => {

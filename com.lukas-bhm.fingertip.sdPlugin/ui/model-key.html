@@ -146,9 +146,25 @@
       else if (settings.effort && !chosenEffort) selectionStatus.textContent = "The saved thinking level is unavailable for this model. Choose a supported level.";
       else if (levels.length > 0 && !settings.effort) selectionStatus.textContent = "Choose a thinking level for this model.";
       else if (levels.length === 0) selectionStatus.textContent = "This model exposes no configurable thinking levels.";
+      else if (catalog.composer) selectionStatus.textContent = composerStatus(catalog.composer);
+      else if (catalog.t3Target) selectionStatus.textContent = t3TargetStatus(catalog);
       else if (catalog.activeThreadId === null) selectionStatus.textContent = "Open a thread before pressing this key.";
       else if (catalog.error) selectionStatus.textContent = "The saved catalog is shown. Refresh models to check availability.";
       else selectionStatus.textContent = "Ready to apply to the active thread.";
+    }
+
+    function t3TargetStatus(state) {
+      if (state.t3Target === "accessibility") return "Allow Stream Deck in System Settings → Privacy & Security → Accessibility.";
+      if (!state.activeThreadId) return "Open an existing thread from the paired server in the main T3 Code window.";
+      if (state.t3Target === "no-desktop") return "Using the most recently opened thread on the paired server.";
+      return "Using the thread in the selected T3 Code window.";
+    }
+
+    function composerStatus(status) {
+      if (status === "ready") return "Ready to apply to the model picker in the main ChatGPT window.";
+      if (status === "accessibility") return "Allow Stream Deck in System Settings → Privacy & Security → Accessibility.";
+      if (status === "connecting") return "Checking the ChatGPT model picker…";
+      return "Open a chat in ChatGPT and make sure its model picker is visible.";
     }
 
     FingertipModelPI.onSettings((value) => {
@@ -169,7 +185,8 @@
       document.querySelector("#catalog-status").textContent = value.error
         ? `${value.error}${count ? " Saved model catalog is shown." : ""}`
         : value.loading ? "Refreshing available models…" : count ? `${count} models available.` : "No models available. Refresh to retry.";
-      document.querySelector("#target-status").textContent = value.activeThreadId
+      document.querySelector("#target-status").textContent = value.t3Target ? t3TargetStatus(value)
+        : value.composer ? composerStatus(value.composer) : value.activeThreadId
         ? "Active thread detected." : "No active thread detected. Open a thread before pressing the key.";
       document.querySelector("#refresh-models").disabled = value.loading === true;
       renderSelection();

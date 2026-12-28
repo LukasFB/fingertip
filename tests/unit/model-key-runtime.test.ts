@@ -4,6 +4,7 @@ import test from "node:test";
 import { parseTaskId, type TaskId } from "../../src/catalog/catalog-projection.ts";
 import { projectWorkspaceMetadata } from "../../src/catalog/project-label-resolver.ts";
 import type { ChatGptBundleResolver } from "../../src/chatgpt/chatgpt-bundle-resolver.ts";
+import { parseComposerResult, type ComposerCommand, type ComposerPort, type ComposerResult } from "../../src/chatgpt/chatgpt-composer.ts";
 import type { ChatGptNavigationPort } from "../../src/chatgpt/chatgpt-navigation-port.ts";
 import type { ChatGptDesktopIpcAdapter, LiveTaskRecord } from "../../src/desktop-ipc/chatgpt-desktop-ipc-adapter.ts";
 import { FingertipRuntime } from "../../src/runtime/fingertip-runtime.ts";
@@ -43,7 +44,7 @@ async function settle(): Promise<void> {
   await new Promise<void>((resolve) => setImmediate(resolve));
 }
 
-function modelKeyHarness() {
+function modelKeyHarness(composer?: ComposerPort) {
   type Health = "connecting" | "online" | "offline" | "incompatible";
   const healthListeners = new Set<(health: Health) => void>();
   const activeListeners = new Set<(taskId: TaskId | null) => void>();
@@ -68,9 +69,11 @@ function modelKeyHarness() {
     for (const listener of healthListeners) listener(next);
   };
   const runtime = new FingertipRuntime({
+    composer,
     bundleResolver: {
       async resolve() {
         return {
+          running: composer !== undefined,
           bundlePath: "/validated/ChatGPT.app", binaryPath: "/validated/codex",
           appVersion: "1", appBuild: "2", codexVersion: "3", fingerprint: "current",
         };
@@ -94,7 +97,7 @@ function modelKeyHarness() {
       onCatalogHint() { return () => undefined; },
       setCatalogTaskIds() {},
       setCompatibilityFingerprint() {},
-      async start() { setHealth("online"); },
+      async start() { setHealth(composer ? "offline" : "online"); },
       stop() { setHealth("offline"); },
       async setModelSelection(threadId: string, selection: { model: string; effort: string | null }) {
         changes.push({ threadId, ...selection });
@@ -535,4 +538,159 @@ test("going offline while a press waits for discovery cannot invoke the settings
 
   assert.equal(await press, false);
   assert.deepEqual(h.changes, []);
+});
+
+const current = { status: "ready", model: "gpt-6.3-astra", effort: "high", fast: false } as const;
+
+test("the composer requires explicit confirmation and a matching selection for writes", () => {
+  const change = { type: "model", model: current.model, effort: current.effort } as const;
+  const confirmed = { ...current, confirmed: true };
+  for (const value of [null, {}, current, { ...confirmed, effort: "low" }, { ...confirmed, model: "gpt-6-sol" },
+    { ...confirmed, fast: "off" }, { ...confirmed, confirmed: 1 }]) {
+    assert.equal(parseComposerResult(change, value).status, "unavailable");
+  }
+  assert.deepEqual(parseComposerResult(change, confirmed), current);
+  assert.deepEqual(parseComposerResult({ type: "read" }, current), current);
+  assert.equal(parseComposerResult({ type: "toggle" }, current).status, "unavailable");
+  assert.equal(parseComposerResult({ type: "toggle" }, { ...confirmed, fast: undefined }).status, "unavailable");
+  assert.deepEqual(parseComposerResult({ type: "toggle" }, confirmed), current);
+});
+
+test("model keys can use a running ChatGPT composer alone and follow its confirmed settings", async (t) => {
+  const commands: ComposerCommand[] = [];
+  const h = modelKeyHarness(async (command) => {
+    commands.push(command);
+    return command.type === "model" ? { ...current, effort: command.effort } : current;
+  });
+  t.after(() => h.runtime.shutdown());
+  h.queryModels(async () => modelResponse(current.model, ["high", "xhigh", "persistent"]));
+  h.active(null);
+  h.configure("first", current);
+  h.configure("next", { ...current, effort: "xhigh" });
+  h.configure("absent", { ...current, effort: "persistent" });
+  h.runtime.modelPropertyInspectorDidAppear("first");
+  await settle();
+  assertMarked(h, "first", true);
+  assertMarked(h, "next", false);
+  assert.equal(h.inspectors.at(-1)?.composer, "ready");
+  assert.doesNotMatch(JSON.stringify(h.inspectors.at(-1)?.models), /persistent/u);
+  assert.equal(await h.runtime.pressModelKey("absent"), false);
+  assert.equal(await h.runtime.pressModelKey("next"), true);
+  assert.match(h.images.get("next")!.at(-1)!, /model-pulse/u);
+  assert.ok(h.images.get("first")!.every(image => !image.includes("model-pulse")));
+  assertMarked(h, "next", true);
+  assertMarked(h, "first", false);
+  assert.deepEqual(commands, [{ type: "read" }, { type: "model", model: current.model, effort: "xhigh" }]);
+  assert.deepEqual(h.changes, []);
+  h.health("online");
+  assertMarked(h, "next", false);
+  h.active(firstThread);
+  assert.equal(await h.runtime.pressModelKey("first"), true);
+  assert.equal(h.changes.length, 1);
+  assert.equal(commands.length, 2);
+});
+
+test("a standalone Fast Mode key rejects overlapping changes and ignores an older read", async (t) => {
+  const read = deferred<ComposerResult>();
+  const write = deferred<ComposerResult>();
+  const commands: ComposerCommand[] = [];
+  const h = modelKeyHarness(async (command) => {
+    commands.push(command);
+    return command.type === "read" ? read.promise : write.promise;
+  });
+  t.after(() => h.runtime.shutdown());
+  h.active(null);
+  const frames: string[] = [];
+  h.runtime.attachFastModeAction({
+    id: "fast", async setImage(image) { frames.push(decodeURIComponent(image)); }, async showAlert() {},
+  });
+  await settle();
+  const press = h.runtime.pressFastMode();
+  assert.equal(await h.runtime.pressFastMode(), false);
+  write.resolve({ ...current, fast: true });
+  assert.equal(await press, true);
+  read.resolve(current);
+  await settle();
+  assert.deepEqual(commands, [{ type: "read" }, { type: "toggle" }]);
+  assert.match(frames.at(-1)!, /fast-electric/u);
+  h.runtime.applicationDidTerminate();
+  await settle();
+  assert.doesNotMatch(frames.at(-1)!, /fast-electric/u);
+  assert.equal(await h.runtime.pressFastMode(), false);
+});
+
+test("a missing Accessibility grant is visible and a detached key ignores late updates", async (t) => {
+  const response = deferred<ComposerResult>();
+  const h = modelKeyHarness(async (command) => command.type === "read" ? { status: "accessibility" } : response.promise);
+  t.after(() => h.runtime.shutdown());
+  h.queryModels(async () => modelResponse(current.model, ["high"]));
+  h.configure("first", current);
+  h.runtime.modelPropertyInspectorDidAppear("first");
+  await settle();
+  assert.equal(h.inspectors.at(-1)?.composer, "accessibility");
+  assert.match(h.images.get("first")!.at(-1)!, /data-offline/u);
+  const press = h.runtime.pressModelKey("first");
+  h.runtime.detachModelKeyAction("first");
+  response.resolve(current);
+  assert.equal(await press, false);
+  assertMarked(h, "first", false);
+});
+
+test("existing XL keys resolve a family against the live model list and keep the configured effort", async (t) => {
+  const commands: ComposerCommand[] = [];
+  const h = modelKeyHarness(async (command) => { commands.push(command); return current; });
+  t.after(() => h.runtime.shutdown());
+  h.queryModels(async () => modelResponse(current.model, ["high"]));
+  for (const family of ["astra", "luna"]) {
+    h.runtime.attachModelKeyAction({ id: family, async setImage() {}, async showAlert() {} },
+      normalizeModelKeySettings({ effort: "high" }), family);
+  }
+  await settle();
+  assert.equal(await h.runtime.pressModelKey("luna"), false);
+  assert.equal(await h.runtime.pressModelKey("astra"), true);
+  assert.deepEqual(commands, [{ type: "read" }, { type: "model", model: current.model, effort: "high" }]);
+});
+
+test("a press while ChatGPT starts waits for the catalog and pins the original picker", async (t) => {
+  const commands: ComposerCommand[] = [];
+  const initial = deferred<undefined>();
+  const target = "1234-56";
+  const h = modelKeyHarness(async (command) => {
+    commands.push(command);
+    return { ...current, target };
+  });
+  t.after(() => h.runtime.shutdown());
+  h.initializeCatalogWith(async () => initial.promise);
+  h.queryModels(async () => modelResponse(current.model, ["high"]));
+  h.configure("first", current);
+  await settle();
+  const press = h.runtime.pressModelKey("first");
+  await settle();
+  assert.equal(await h.runtime.pressModelKey("first"), false);
+  assert.deepEqual(commands.map(({ type }) => type), ["read", "read"]);
+  initial.resolve(undefined);
+  assert.equal(await press, true);
+  const expected = { type: "model", model: current.model, effort: current.effort, target } as const;
+  assert.deepEqual(commands.at(-1), expected);
+  assert.equal(parseComposerResult(expected, { ...current, target: "1234-78", confirmed: true }).status, "unavailable");
+});
+
+test("a missing picker identity cancels a delayed press and a stale read never revives a socket session", async (t) => {
+  const commands: ComposerCommand[] = [];
+  const read = deferred<ComposerResult>();
+  const h = modelKeyHarness(async (command) => {
+    commands.push(command);
+    return commands.length === 1 ? read.promise : current;
+  });
+  t.after(() => h.runtime.shutdown());
+  h.queryModels(async () => modelResponse(current.model, ["high"]));
+  h.configure("first", current);
+  await settle();
+  h.time(65_000);
+  assert.equal(await h.runtime.pressModelKey("first"), false);
+  h.health("online");
+  read.resolve(current);
+  await settle();
+  assertMarked(h, "first", false);
+  assert.deepEqual(commands.map(({ type }) => type), ["read", "read"]);
 });

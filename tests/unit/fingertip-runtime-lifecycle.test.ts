@@ -967,3 +967,99 @@ test("a delayed property inspector send reads the latest catalog diagnosis after
   await flushCatalogLifecycle();
   assert.equal(messages.at(-1)?.connection?.code, "CATALOG_UNAVAILABLE");
 });
+
+test("task keys poll a running ChatGPT without IPC, reconnect and invalidate on app exit", async (t) => {
+  const id = "00000000-0000-4000-8000-000000000001";
+  const updates: Array<{ connection: { code: string; retrySeconds: number }; preview: string }> = [];
+  const notifications: string[] = [];
+  let active = true;
+  let unread = false;
+  let starts = 0;
+  let stops = 0;
+  let unavailable = false;
+  let running = true;
+  let marks = 0;
+  const harness = catalogLifecycleHarness({
+    bundleResolver: { async resolve() { return { ...lifecycleBundle, running }; } } as ChatGptBundleResolver,
+    catalogClientFactory: () => ({
+      async start() { starts += 1; },
+      async stop() { stops += 1; },
+      async listThreads() {
+        return {
+          data: [{
+            id, ephemeral: false, parentThreadId: null, name: "Pinned", cwd: "/test",
+            status: { type: "notLoaded" }, createdAt: 1,
+          }],
+          readStates: { [id]: { revision: "opaque", firstUnread: unread ? { type: "threadStart" } : null } },
+          nextCursor: null,
+        };
+      },
+      async markThreadUnread(input) {
+        assert.deepEqual(input, { threadId: id, expectedRevision: "opaque" });
+        marks += 1;
+        return { readState: { firstUnread: { type: "threadStart" } } };
+      },
+    }),
+    async readTurnActivity(ids) {
+      if (unavailable) throw new Error("index missing");
+      return new Map(ids.map((taskId) => [taskId, active]));
+    },
+    readWorkspaceMetadata: async () => projectWorkspaceMetadata({ "pinned-thread-ids": [id] }),
+    propertyInspector: { async send(payload) { updates.push(payload as unknown as typeof updates[number]); } },
+    notifier: {
+      notify(notification) { notifications.push(notification.status); },
+      async importCustomSound() { return false; },
+      async customSoundAvailable() { return false; },
+    },
+  });
+  const { runtime } = harness;
+  t.after(() => runtime.shutdown());
+  runtime.updateAppearance({ doneNotification: "toast" });
+  harness.start();
+  runtime.propertyInspectorDidAppear("one");
+  const check = async (status: string, code = "POLLING") => {
+    await flushCatalogLifecycle();
+    const update = updates.at(-1);
+    assert.ok(update);
+    assert.equal(update.connection.code, code);
+    assert.equal(update.connection.retrySeconds, 0);
+    assert.ok(decodeURIComponent(update.preview).includes(`Pinned, ${status}"`));
+    assert.equal(JSON.stringify(update).includes("opaque"), false);
+  };
+  await check("working");
+  assert.deepEqual(notifications, []);
+  active = false;
+  unread = true;
+  harness.runTimer(2_000);
+  await check("done");
+  assert.deepEqual(notifications, ["done"]);
+  runtime.retryNow();
+  await check("done");
+  assert.equal(starts, 2);
+  assert.equal(stops, 1);
+  assert.deepEqual(notifications, ["done"]);
+  unread = false;
+  harness.runTimer(2_000);
+  await check("idle");
+  runtime.keyDown("one");
+  harness.runTimer(KEY_HOLD_THRESHOLD_MS);
+  await runtime.keyUp("one");
+  await flushCatalogLifecycle();
+  assert.equal(marks, 1);
+  unavailable = true;
+  harness.runTimer(100);
+  await flushCatalogLifecycle();
+  assert.match(decodeURIComponent(updates.at(-1)?.preview ?? ""), /OFFLINE/);
+  unavailable = false;
+  harness.runTimer(2_000);
+  await check("idle");
+  runtime.applicationDidTerminate();
+  harness.runTimer(2_000);
+  await check("idle, offline", "CHATGPT_NOT_RUNNING");
+  running = false;
+  runtime.retryNow();
+  await check("idle, offline", "CHATGPT_NOT_RUNNING");
+  running = true;
+  runtime.applicationDidLaunch();
+  await check("idle");
+});

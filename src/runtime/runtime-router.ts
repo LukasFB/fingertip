@@ -1,6 +1,7 @@
 import type { JsonValue } from "@elgato/utils";
 import type { FingertipRuntime } from "./fingertip-runtime.ts";
 import { T3Runtime } from "../t3/t3-runtime.ts";
+import type { T3WindowReader } from "../t3/t3-window.ts";
 import type { TaskNotifier } from "../notifications/mac-task-notifier.ts";
 import type { TaskKeySettings } from "../settings/task-key-settings.ts";
 import type { ModelKeySettings } from "../settings/model-key-settings.ts";
@@ -13,9 +14,9 @@ export class RuntimeRouter {
   #taskInspectors = new Set<string>();
   #modelInspectors = new Set<string>();
   readonly codex: FingertipRuntime;
-  constructor(codex: FingertipRuntime, send: (payload: JsonValue) => Promise<void>, notifier: TaskNotifier) {
+  constructor(codex: FingertipRuntime, send: (payload: JsonValue) => Promise<void>, notifier: TaskNotifier, readWindow: T3WindowReader) {
     this.codex = codex;
-    this.t3 = new T3Runtime(send, notifier);
+    this.t3 = new T3Runtime(send, notifier, { readWindow });
   }
   #runtime(id: string) { return this.#sources.get(id) ? this.t3 : this.codex; }
   normalizeSettings(value: unknown) { return this.codex.normalizeSettings(value); }
@@ -58,7 +59,7 @@ export class RuntimeRouter {
   }
   detachFastModeAction(id: string): void { this.#runtime(id).detachFastModeAction(id); this.#sources.delete(id); }
   pressFastMode(id: string): Promise<boolean> { return this.#runtime(id).pressFastMode(); }
-  retryNow(): void { if ([...this.#sources.values()].includes(false)) this.codex.retryNow(); this.t3.retryNow(); }
+  retryNow(id: string): void { this.#runtime(id).retryNow(); }
   updateAppearance(value: unknown): void { this.codex.updateAppearance(value); this.t3.updateAppearance(value); }
   applicationDidLaunch(): void { this.codex.applicationDidLaunch(); }
   applicationDidTerminate(): void { this.codex.applicationDidTerminate(); }

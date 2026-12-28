@@ -27,7 +27,7 @@ export class FastModeKeyAction extends SingletonAction<JsonObject> {
   }
 
   override async onKeyDown(event: KeyDownEvent<JsonObject>): Promise<void> {
-    if (!await this.runtime.pressFastMode(event.action.id)) {
+    if (!await this.runtime.pressFastMode(event.action.id).catch(() => false)) {
       await event.action.showAlert().catch(() => undefined);
     }
   }
