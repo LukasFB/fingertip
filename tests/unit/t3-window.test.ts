@@ -97,8 +97,13 @@ test("T3 borders, inspector and taps follow the window even when a different thr
   let selected = target("visible");
   const h = harness(async () => selected);
   t.after(() => h.runtime.shutdown());
+  const initial = decodeURIComponent(String(h.inspector().preview));
+  assert.match(initial, /data-offline="true"/u);
+  assert.match(initial, />6\.3<\/text>[\s\S]+>Astra<\/text>[\s\S]+>persistent<\/text>/u);
   await setImmediate();
   assert.equal(h.inspector().activeThreadId, "visible");
+  assert.equal(h.inspector().preview, h.inspector().activePreview);
+  assert.notEqual(h.inspector().preview, h.inspector().inactivePreview);
   assert.equal(h.frames.get("persistent"), true);
   assert.equal(h.frames.get("xhigh"), false);
   assert.equal(h.pulses.size, 0);

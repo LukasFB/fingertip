@@ -103,13 +103,16 @@ Changing models selects that model's advertised default thinking level.
 Saved selections remain intact when the app is offline or a model becomes
 unavailable. Unsupported combinations show a warning and are not applied.
 
-**Appearance** configures that key's background color, separate model and
-thinking font sizes, and left, center, or right alignment. These preferences
-are independent from the shared Agent Task appearance settings. The key shows
-the selected model on its first line and the thinking level on its second.
-A bright border marks keys whose model and thinking level match the active
-thread's confirmed settings. It follows thread and model changes automatically;
-unknown or stale settings and disconnected sessions have no active border.
+**Appearance** previews the inactive and active states side by side. Choose
+the background, **Active Tint**, and **Tint Opacity** for each key. The default
+is a 25% blue tint. Set opacity to 0% for an outline alone or 100% for a
+solid active background. Only a confirmed match with the active thread's
+model and thinking level highlights the key.
+
+Versioned names like `gpt-6.3-astra` appear as **6.3** above **Astra**, with
+the thinking level below. Other model names use one or two lines. Text is
+centered by default. You can adjust the alignment and the model and thinking
+sizes independently of the shared Agent Task appearance settings.
 
 Open the chat you want to change and press the key to set its model and
 thinking level for the next turn. Once the app confirms the change, the

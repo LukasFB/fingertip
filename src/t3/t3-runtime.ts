@@ -6,7 +6,7 @@ import type { TaskId } from "../catalog/catalog-projection.ts";
 import type { LiveTaskRecord } from "../desktop-ipc/chatgpt-desktop-ipc-adapter.ts";
 import { taskTransitionNotification } from "../notifications/task-transition-notification.ts";
 import type { TaskNotifier } from "../notifications/mac-task-notifier.ts";
-import { renderModelKeyDataUrl, type ModelKeyRenderInput } from "../rendering/model-key-renderer.ts";
+import { modelKeyPreviews, type ModelKeyRenderInput } from "../rendering/model-key-renderer.ts";
 import { createKeySnapshot } from "../runtime/key-snapshot.ts";
 import { TaskKeyRegistry, type TaskKeyActionPort } from "../runtime/task-key-registry.ts";
 import { renderSnapshotDataUrl } from "../runtime/task-key-render-queue.ts";
@@ -18,7 +18,7 @@ import { record, records, T3Client } from "./t3-client.ts";
 import { loadCredentials, pairT3, saveCredentials, T3PairingRequired, type T3Credentials } from "./t3-session.ts";
 import { localSidebarScopeReader, scopedProjectIds, type T3SidebarScope } from "./t3-sidebar-scope.ts";
 import type { T3WindowReader, T3WindowTarget } from "./t3-window.ts";
-import { activeThread, eligible, isSubagent, modelOptions, modelsFromConfig, selections, taskFeed, taskKey, thread, threadLink, threadStatus, timestamp, type T3Model, type T3Thread } from "./t3-projection.ts";
+import { activeThread, eligible, isSubagent, modelOptions, modelsFromConfig, savedModelSlug, selections, taskFeed, taskKey, thread, threadLink, threadStatus, timestamp, type T3Model, type T3Thread } from "./t3-projection.ts";
 
 interface KeyPort { id: string; setImage(image: string): Promise<void>; showAlert(): Promise<void> }
 interface ModelEntry { settings: ModelKeySettings; animator: ModelKeyAnimator }
@@ -345,7 +345,7 @@ export class T3Runtime {
     const active = this.#target();
     const selection = record(active?.modelSelection);
     const model = this.#catalog.find((model) => model.model === entry.settings.model);
-    return { settings: entry.settings, modelLabel: model?.slug ?? entry.settings.model,
+    return { settings: entry.settings, modelLabel: model?.slug ?? savedModelSlug(entry.settings.model),
       offline: !this.#online, active: this.#online && !!model && selection.instanceId === model.instanceId && selection.model === model.slug
         && String(selections(selection.options).find((item) => item.id === model.effortId)?.value ?? model.defaultReasoningEffort) === entry.settings.effort };
   }
@@ -373,7 +373,7 @@ export class T3Runtime {
     for (const id of this.#inspectors) {
       const model = this.#models.get(id);
       if (model) void this.send({ type: "fingertip-model-state", actionId: id, models: this.#catalog.map((entry) => ({ model: entry.model, displayName: entry.displayName, defaultReasoningEffort: entry.defaultReasoningEffort, isDefault: entry.isDefault, supportedReasoningEfforts: entry.supportedReasoningEfforts.map((effort) => ({ ...effort })) })),
-        loading: this.#connecting, error: this.#error || null, preview: renderModelKeyDataUrl(this.#modelInput(model)), activeThreadId: this.#target()?.id ?? null,
+        loading: this.#connecting, error: this.#error || null, ...modelKeyPreviews(this.#modelInput(model)), activeThreadId: this.#target()?.id ?? null,
         ...(this.#options.readWindow && this.#online ? { t3Target: this.#window.kind } : {}) }).catch(() => undefined);
       const task = this.#registry.get(id);
       if (task) void this.send({ type: "fingertip-state", actionId: id, preview: renderSnapshotDataUrl(this.#snapshot(task.settings)), appearance: this.#appearance,

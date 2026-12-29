@@ -29,6 +29,9 @@
     .segments button[aria-pressed="true"] { color: #111; border-color: #bde2fa; background: #96cff4; }
     .helper, .notice { color: #aaa; font-size: 11px; line-height: 1.4; overflow-wrap: anywhere; }
     .helper { margin-top: 4px; }
+    .samples { display: flex; gap: 16px; }
+    .samples figure { margin: 0; text-align: center; }
+    .samples img { display: block; width: 72px; height: 72px; border-radius: 10px; }
     #preview { width: 92px; height: 92px; border-radius: 12px; background: #0b0d10; box-shadow: 0 0 20px rgba(150, 207, 244, .18); }
     #catalog-status, #target-status { line-height: 1.4; overflow-wrap: anywhere; }
     button { min-height: 30px; color: #111; font-weight: 600; border: 0; border-radius: 5px; background: #96cff4; cursor: pointer; }
@@ -59,18 +62,29 @@
     </div>
   </div>
   <div class="item" data-tab="appearance" hidden>
-    <label></label><div class="helper">Appearance · Applies to this key.</div>
+    <label>This key</label>
+    <div class="samples">
+      <figure><img id="inactive-preview" alt=""><figcaption class="helper">Inactive</figcaption></figure>
+      <figure><img id="active-preview" alt=""><figcaption class="helper">Active</figcaption></figure>
+    </div>
   </div>
   <div class="item" data-tab="appearance" hidden>
     <label for="background-color">Background</label><input id="background-color" type="color" value="#06090b">
   </div>
   <div class="item" data-tab="appearance" hidden>
+    <label for="active-color">Active Tint</label><input id="active-color" type="color" value="#72b5ff">
+  </div>
+  <div class="item" data-tab="appearance" hidden>
+    <label for="active-opacity">Tint Opacity</label>
+    <div class="range"><input id="active-opacity" type="range" min="0" max="100" step="1" value="25"><span id="active-opacity-value" class="value">25%</span></div>
+  </div>
+  <div class="item" data-tab="appearance" hidden>
     <label for="model-size">Model Size</label>
-    <div class="range"><input id="model-size" type="range" min="6" max="14" step="1" value="10"><span id="model-size-value" class="value">10 px</span></div>
+    <div class="range"><input id="model-size" type="range" min="6" max="14" step="1" value="14"><span id="model-size-value" class="value">14 px</span></div>
   </div>
   <div class="item" data-tab="appearance" hidden>
     <label for="effort-size">Thinking Size</label>
-    <div class="range"><input id="effort-size" type="range" min="6" max="14" step="1" value="9"><span id="effort-size-value" class="value">9 px</span></div>
+    <div class="range"><input id="effort-size" type="range" min="6" max="14" step="1" value="11"><span id="effort-size-value" class="value">11 px</span></div>
   </div>
   <div class="item" data-tab="appearance" hidden>
     <label>Alignment</label>
@@ -102,6 +116,8 @@
     const description = document.querySelector("#effort-description");
     const selectionStatus = document.querySelector("#selection-status");
     const background = document.querySelector("#background-color");
+    const activeColor = document.querySelector("#active-color");
+    const activeOpacity = document.querySelector("#active-opacity");
     const modelSize = document.querySelector("#model-size");
     const effortSize = document.querySelector("#effort-size");
     const alignments = [...document.querySelectorAll("[data-alignment]")];
@@ -170,6 +186,9 @@
     FingertipModelPI.onSettings((value) => {
       settings = value;
       background.value = settings.backgroundColor;
+      activeColor.value = settings.activeColor;
+      activeOpacity.value = String(settings.activeOpacity);
+      document.querySelector("#active-opacity-value").textContent = `${settings.activeOpacity}%`;
       modelSize.value = String(settings.modelFontSize);
       effortSize.value = String(settings.effortFontSize);
       document.querySelector("#model-size-value").textContent = `${settings.modelFontSize} px`;
@@ -180,7 +199,9 @@
     FingertipModelPI.onState((value) => {
       if (value.type !== "fingertip-model-state") return;
       catalog = value;
-      if (typeof value.preview === "string" && value.preview.startsWith("data:image/")) document.querySelector("#preview").src = value.preview;
+      for (const [id, image] of [["#preview", value.preview], ["#inactive-preview", value.inactivePreview], ["#active-preview", value.activePreview]]) {
+        if (typeof image === "string" && image.startsWith("data:image/")) document.querySelector(id).src = image;
+      }
       const count = Array.isArray(value.models) ? value.models.length : 0;
       document.querySelector("#catalog-status").textContent = value.error
         ? `${value.error}${count ? " Saved model catalog is shown." : ""}`
@@ -194,6 +215,8 @@
     model.addEventListener("change", () => FingertipModelPI.selectModel(model.value));
     effort.addEventListener("change", () => FingertipModelPI.setSettings({ effort: effort.value }));
     background.addEventListener("input", () => FingertipModelPI.setSettings({ backgroundColor: background.value }));
+    activeColor.addEventListener("input", () => FingertipModelPI.setSettings({ activeColor: activeColor.value }));
+    activeOpacity.addEventListener("input", () => FingertipModelPI.setSettings({ activeOpacity: Number(activeOpacity.value) }));
     modelSize.addEventListener("input", () => FingertipModelPI.setSettings({ modelFontSize: Number(modelSize.value) }));
     effortSize.addEventListener("input", () => FingertipModelPI.setSettings({ effortFontSize: Number(effortSize.value) }));
     for (const button of alignments) button.addEventListener("click", () => FingertipModelPI.setSettings({ textAlignment: button.dataset.alignment }));

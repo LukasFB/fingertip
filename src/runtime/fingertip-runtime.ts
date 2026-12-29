@@ -30,7 +30,7 @@ import {
 } from "../diagnostics/safe-diagnostics.ts";
 import { ChatGptDesktopIpcAdapter, type LiveTaskRecord } from "../desktop-ipc/chatgpt-desktop-ipc-adapter.ts";
 import { discoverModels, type ModelCatalogEntry } from "../models/model-catalog.ts";
-import { renderModelKeyDataUrl, type ModelKeyRenderInput } from "../rendering/model-key-renderer.ts";
+import { modelKeyPreviews, type ModelKeyRenderInput } from "../rendering/model-key-renderer.ts";
 import type { ModelKeySettings } from "../settings/model-key-settings.ts";
 import { MacTaskNotifier, type TaskNotifier } from "../notifications/mac-task-notifier.ts";
 import type { FastModeVisualState } from "../rendering/fast-mode-key-renderer.ts";
@@ -1466,7 +1466,7 @@ export class FingertipRuntime {
       })),
       loading: this.#modelCatalogLoading,
       error: this.#modelCatalogError,
-      preview: renderModelKeyDataUrl(this.#modelKeyInput(entry)),
+      ...modelKeyPreviews(this.#modelKeyInput(entry)),
       activeThreadId: this.#options.desktopIpc.activeTaskId ?? null,
       ...(composer ? { composer: this.#composerState?.status ?? "connecting" } : {}),
     }).catch(() => undefined);

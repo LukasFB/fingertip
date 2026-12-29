@@ -75,7 +75,7 @@ function mix(hex: string, target: "#ffffff" | "#000000", amount: number): string
     .join("")}`;
 }
 
-function mixColors(first: string, second: string, amount: number): string {
+export function mixColors(first: string, second: string, amount: number): string {
   const source = Number.parseInt(first.slice(1), 16);
   const destination = Number.parseInt(second.slice(1), 16);
   const channel = (shift: number): number => {
@@ -97,7 +97,7 @@ function relativeLuminance(hex: string): number {
   return 0.2126 * linearChannel(16) + 0.7152 * linearChannel(8) + 0.0722 * linearChannel(0);
 }
 
-function contrastRatio(background: string, foreground: string): number {
+export function contrastRatio(background: string, foreground: string): number {
   const backgroundLuminance = relativeLuminance(background);
   const foregroundLuminance = relativeLuminance(foreground);
   const lighter = Math.max(backgroundLuminance, foregroundLuminance);
@@ -105,7 +105,7 @@ function contrastRatio(background: string, foreground: string): number {
   return (lighter + 0.05) / (darker + 0.05);
 }
 
-function bestContrastForeground(background: string, light: string, dark: string): string {
+export function bestContrastForeground(background: string, light: string, dark: string): string {
   return contrastRatio(background, light) >= contrastRatio(background, dark) ? light : dark;
 }
 

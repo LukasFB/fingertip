@@ -114,6 +114,17 @@ export function selections(value: unknown): { id: string; value: string | boolea
 export interface T3Model extends ModelCatalogEntry {
   instanceId: string; slug: string; descriptors: Record<string, unknown>[]; effortId: string;
 }
+
+// Before the catalog arrives, the saved [instanceId, slug] still identifies the model.
+export function savedModelSlug(model: string): string {
+  if (!model.startsWith("[")) return model;
+  try {
+    const saved: unknown = JSON.parse(model);
+    if (Array.isArray(saved) && saved.length === 2 && typeof saved[1] === "string") return saved[1];
+  } catch { /* Fall back to the original label for non-JSON model names. */ }
+  return model;
+}
+
 export function modelsFromConfig(value: unknown): T3Model[] {
   return records(record(value).providers).flatMap((provider) => {
     if (typeof provider.instanceId !== "string" || provider.status === "disabled" || provider.availability === "unavailable") return [];

@@ -122,6 +122,22 @@ test("offline catalogs preserve saved model settings and ignore stale messages f
   assert.equal(pi.sent.at(-1)?.context, "pi-context");
 });
 
+test("the inspector and plugin agree on upgraded appearance settings and reset only this key's appearance", async () => {
+  const saved = { version: 1, backend: "t3", model: '["codex","gpt-6.3-astra"]', effort: "persistent",
+    modelFontSize: 10, effortFontSize: 9 };
+  const pi = await inspector(saved);
+  let settings: Record<string, unknown> = {};
+  pi.api.onSettings(value => { settings = value; });
+  assert.deepEqual({ ...settings }, normalizeModelKeySettings(saved));
+  pi.api.setSettings({ activeColor: "#BADA55", activeOpacity: 0, modelFontSize: 10, effortFontSize: 9 });
+  assert.equal(settings.activeColor, "#bada55");
+  assert.equal(settings.activeOpacity, 0);
+  assert.equal(settings.modelFontSize, 10);
+  assert.deepEqual({ ...settings }, normalizeModelKeySettings(settings));
+  pi.api.resetAppearance();
+  assert.deepEqual({ ...settings }, normalizeModelKeySettings(saved));
+});
+
 test("distinct property inspector and action contexts persist settings through a Stream Deck roundtrip and restart", async () => {
   const pi = await inspector();
   assert.deepEqual(pi.sent.slice(0, 3), [{ event: "registerPropertyInspector", uuid: "pi-context" }, { event: "getSettings", context: "pi-context" }, {
@@ -136,7 +152,7 @@ test("distinct property inspector and action contexts persist settings through a
     supportedReasoningEfforts: [{ reasoningEffort: "adaptive", description: "Adaptive" }],
   }] });
   pi.api.selectModel("future/v9");
-  pi.api.setSettings({ modelFontSize: 14, textAlignment: "right" });
+  pi.api.setSettings({ modelFontSize: 12, textAlignment: "right", activeColor: "#fb12df", activeOpacity: 42 });
   const written = pi.sent.at(-1);
   assert.equal(written?.event, "setSettings");
   assert.equal(written?.context, "pi-context");
@@ -152,7 +168,9 @@ test("distinct property inspector and action contexts persist settings through a
   restarted.api.onSettings((value) => { restored = value; });
   assert.equal(restored.model, "future/v9");
   assert.equal(restored.effort, "adaptive");
-  assert.equal(restored.modelFontSize, 14);
+  assert.equal(restored.modelFontSize, 12);
+  assert.equal(restored.activeColor, "#fb12df");
+  assert.equal(restored.activeOpacity, 42);
   assert.equal(restored.textAlignment, "right");
 });
 
@@ -201,7 +219,8 @@ test("inspector dropdowns show discovered models and retain unavailable saved se
     displayName: "Future V9",
     defaultReasoningEffort: "adaptive",
     supportedReasoningEfforts: [{ reasoningEffort: "adaptive", description: "New adaptive level" }],
-  }], loading: false, error: null, activeThreadId: "active-thread", preview: "data:image/svg+xml,sample" });
+  }], loading: false, error: null, activeThreadId: "active-thread", preview: "data:image/svg+xml,sample",
+    inactivePreview: "data:image/svg+xml,inactive", activePreview: "data:image/svg+xml,active" });
   assert.equal(model.disabled, false);
   assert.equal(model.options.some((option) => option.text === "Future V9" && option.value === "future/v9"), true);
   assert.equal(model.value, "saved-model");
@@ -213,6 +232,17 @@ test("inspector dropdowns show discovered models and retain unavailable saved se
   assert.equal(document.querySelector("#effort-description").textContent, "New adaptive level");
   assert.equal(document.querySelector("#selection-status").textContent, "Ready to apply to the active thread.");
   assert.equal(document.querySelector("#preview").src, "data:image/svg+xml,sample");
+  assert.equal(document.querySelector("#inactive-preview").src, "data:image/svg+xml,inactive");
+  assert.equal(document.querySelector("#active-preview").src, "data:image/svg+xml,active");
+  const tint = document.querySelector("#active-color");
+  const opacity = document.querySelector("#active-opacity");
+  tint.value = "#ff88cc";
+  tint.listeners.get("input")?.();
+  opacity.value = "35";
+  opacity.listeners.get("input")?.();
+  assert.equal(document.querySelector("#active-opacity-value").textContent, "35%");
+  assert.equal(pi.sent.at(-1)?.payload?.activeColor, "#ff88cc");
+  assert.equal(pi.sent.at(-1)?.payload?.activeOpacity, 35);
   pi.state({ models: [], loading: false, error: "Disconnected", activeThreadId: null });
   assert.equal(model.value, "future/v9");
   assert.equal(effort.value, "adaptive");

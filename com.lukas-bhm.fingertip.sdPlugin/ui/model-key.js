@@ -1,20 +1,19 @@
 (() => {
   "use strict";
 
-  const defaults = Object.freeze({
-    version: 1,
-    model: "",
-    effort: "",
+  const appearance = Object.freeze({
     backgroundColor: "#06090b",
-    modelFontSize: 10,
-    effortFontSize: 9,
+    activeColor: "#72b5ff",
+    activeOpacity: 25,
+    modelFontSize: 14,
+    effortFontSize: 11,
     textAlignment: "center",
   });
   let websocket;
   let socketContext;
   let actionContext;
   let action;
-  let settings = { ...defaults };
+  let settings = normalize();
   let state;
   const settingsListeners = new Set();
   const stateListeners = new Set();
@@ -25,17 +24,21 @@
 
   function normalize(value) {
     const source = value && typeof value === "object" && !Array.isArray(value) ? value : {};
-    const size = (key) => Number.isInteger(source[key]) && source[key] >= 6 && source[key] <= 14
-      ? source[key] : defaults[key];
+    const color = (key) => typeof source[key] === "string" && /^#[0-9a-f]{6}$/i.test(source[key])
+      ? source[key].toLowerCase() : appearance[key];
+    const integer = (key, min, max) => Number.isInteger(source[key]) && source[key] >= min && source[key] <= max
+      ? source[key] : appearance[key];
+    const oldDefaults = source.version === 1 && source.modelFontSize === 10 && source.effortFontSize === 9;
     return {
-      version: 1,
+      version: 2,
       ...(source.backend === "t3" ? { backend: "t3" } : {}),
       model: typeof source.model === "string" ? source.model.trim() : "",
       effort: typeof source.effort === "string" ? source.effort.trim() : "",
-      backgroundColor: typeof source.backgroundColor === "string" && /^#[0-9a-f]{6}$/i.test(source.backgroundColor)
-        ? source.backgroundColor.toLowerCase() : defaults.backgroundColor,
-      modelFontSize: size("modelFontSize"),
-      effortFontSize: size("effortFontSize"),
+      backgroundColor: color("backgroundColor"),
+      activeColor: color("activeColor"),
+      activeOpacity: integer("activeOpacity", 0, 100),
+      modelFontSize: oldDefaults ? appearance.modelFontSize : integer("modelFontSize", 6, 14),
+      effortFontSize: oldDefaults ? appearance.effortFontSize : integer("effortFontSize", 6, 14),
       textAlignment: source.textAlignment === "left" || source.textAlignment === "right" ? source.textAlignment : "center",
     };
   }
@@ -101,14 +104,7 @@
         ?? efforts[0];
       save({ model, effort: preferred?.reasoningEffort ?? "" });
     },
-    resetAppearance() {
-      save({
-        backgroundColor: defaults.backgroundColor,
-        modelFontSize: defaults.modelFontSize,
-        effortFontSize: defaults.effortFontSize,
-        textAlignment: defaults.textAlignment,
-      });
-    },
+    resetAppearance() { save(appearance); },
     pairT3(link, serverAddress) { send({ action, event: "sendToPlugin", context: socketContext, payload: { command: "t3-pair", link, serverAddress } }); },
     retry() { requestModels(); },
   });

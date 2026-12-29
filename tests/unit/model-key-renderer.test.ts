@@ -1,8 +1,17 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { renderModelKeyDataUrl, renderModelKeySvg } from "../../src/rendering/model-key-renderer.ts";
+import { modelKeyPreviews, renderModelKeyDataUrl, renderModelKeySvg } from "../../src/rendering/model-key-renderer.ts";
 import { normalizeModelKeySettings } from "../../src/settings/model-key-settings.ts";
+
+function labels(svg: string) {
+  return [...svg.matchAll(/<text data-label="([^"]+)"[^>]+font-size="([\d.]+)"[^>]*>([^<]*)<\/text>/gu)]
+    .map(([, kind, size, text]) => ({ kind, size: Number(size), text: text! }));
+}
+
+function fill(svg: string) {
+  return svg.match(/<rect width="72" height="72"[^>]+fill="(#[0-9a-f]{6})"/u)?.[1];
+}
 
 test("model key displays its configured model and effort, with independently chosen fonts and alignment", () => {
   const settings = normalizeModelKeySettings({ model: "future/v1", effort: "adaptive", modelFontSize: 12, effortFontSize: 8, textAlignment: "right" });
@@ -34,7 +43,7 @@ test("model names escape XML while long names and thinking levels stay within th
   }) });
   assert.match(svg, /…/u);
   const baselines = [...svg.matchAll(/<text data-label="(?:model|effort)"[^>]+y="([\d.]+)"/gu)].map((match) => Number(match[1]));
-  assert.equal(baselines.length, 2);
+  assert.equal(baselines.length, 3);
   assert.ok(baselines.every((baseline) => baseline > 0 && baseline < 68));
 });
 
@@ -54,20 +63,45 @@ test("long numeric model identifiers fit rather than overflowing with digit-one 
     modelFontSize: 14,
     effortFontSize: 14,
   }) });
-  const labels = [...svg.matchAll(/<text data-label="(?:model|effort)"[^>]+>([^<]+)<\/text>/gu)].map((match) => match[1] ?? "");
-  assert.ok(labels.every((label) => label.replace("…", "").length * 14 * 0.556 + (label.includes("…") ? 14 : 0) <= 60));
-  assert.equal(labels.length, 2);
-  assert.ok(labels.some((label) => label.includes("…")));
+  const lines = labels(svg);
+  assert.equal(lines.length, 2);
+  for (const { text, size } of lines) {
+    assert.match(text, /^1+…$/u);
+    assert.ok(size >= 9 && size <= 14);
+    assert.ok((text.replace("…", "").length * 0.556 + 1) * size <= 60);
+  }
 });
 
-test("model and thinking use two explicit Stream Deck text elements with visible coordinates", () => {
-  const svg = renderModelKeySvg({ settings: normalizeModelKeySettings({ model: "gpt-6.1-sol", effort: "ultra" }), modelLabel: "GPT-6.1-Sol" });
-  assert.match(svg, /<text data-label="model"[^>]+y="30"[^>]+font-family="Arial, Helvetica, sans-serif"[^>]+fill="#ffffff">GPT-6\.1-Sol<\/text>/u);
-  assert.match(svg, /<text data-label="effort"[^>]+y="54"[^>]+fill="#ffffff">ultra<\/text>/u);
-  assert.doesNotMatch(svg, /<tspan/u);
+test("the version, family and full thinking level are centered on separate lines", () => {
+  const settings = normalizeModelKeySettings({ model: "gpt-6.3-astra", effort: "persistent" });
+  const svg = renderModelKeySvg({ settings, active: true });
+  assert.deepEqual(labels(svg), [
+    { kind: "version", size: 18, text: "6.3" },
+    { kind: "model", size: 14, text: "Astra" },
+    { kind: "effort", size: 11, text: "persistent" },
+  ]);
+  const lines = [...svg.matchAll(/<text data-label="[^"]+" x="36" y="(\d+)" text-anchor="middle"/gu)];
+  assert.deepEqual(lines.map(line => Number(line[1])), [23, 39, 60]);
+  assert.doesNotMatch(svg, /<tspan|…/u);
 });
 
-test("only an online active model key shows its border without changing its two labels", () => {
+test("catalog labels, changing slugs and names without a version use the available model lines", () => {
+  for (const [model, modelLabel, expected] of [
+    ["future-id", "GPT-6.1-Sol", ["6.1", "Sol"]],
+    ["openai/gpt-7.12-orbit-mini", "Orbit", ["7.12", "Orbit Mini"]],
+    ["future-id", "GPT 8 Terra", ["8", "Terra"]],
+    ["future-id", "6.5 Luna", ["6.5", "Luna"]],
+    ["gpt-4o-mini", "", ["4o", "Mini"]],
+    ["future-id", "Future Model", ["Future", "Model"]],
+    ["o3", "", ["o3"]],
+  ] as const) {
+    const settings = normalizeModelKeySettings({ model, effort: "ultra" });
+    const svg = renderModelKeySvg({ settings, modelLabel });
+    assert.deepEqual(labels(svg).map(line => line.text), [...expected, "ultra"]);
+  }
+});
+
+test("only an online active model key gets a tint and outline, with the same labels", () => {
   const settings = normalizeModelKeySettings({ model: "gpt-6.1-sol", effort: "ultra" });
   const inactive = renderModelKeySvg({ settings });
   const active = renderModelKeySvg({ settings, active: true });
@@ -75,11 +109,30 @@ test("only an online active model key shows its border without changing its two 
   assert.doesNotMatch(inactive, /data-active/u);
   assert.match(active, /data-active="true"/u);
   assert.doesNotMatch(offline, /data-active/u);
+  assert.equal(fill(inactive), settings.backgroundColor);
+  assert.equal(fill(offline), settings.backgroundColor);
+  assert.equal(fill(active), "#213448");
   for (const svg of [inactive, active, offline]) {
-    assert.equal([...svg.matchAll(/<text data-label="(?:model|effort)"/gu)].length, 2);
-    assert.match(svg, />gpt-6\.1-sol<\/text>/u);
-    assert.match(svg, />ultra<\/text>/u);
+    assert.deepEqual(labels(svg).map(line => line.text), ["6.1", "Sol", "ultra"]);
   }
+});
+
+test("the active tint can be turned off or replace the background and change text contrast", () => {
+  for (const [activeOpacity, background, text] of [[0, "#000000", "#ffffff"], [50, "#808080", "#000000"], [100, "#ffffff", "#000000"]]) {
+    const settings = normalizeModelKeySettings({ model: "gpt-6.3-astra", backgroundColor: "#000000", activeColor: "#ffffff", activeOpacity });
+    const svg = renderModelKeySvg({ settings, active: true });
+    assert.equal(fill(svg), background);
+    assert.match(svg, /data-active="true"/u);
+    assert.equal([...svg.matchAll(/<text data-label=[^>]+fill="([^"]+)"/gu)].every(match => match[1] === text), true);
+  }
+});
+
+test("appearance samples show both states while the status preview reflects the real key", () => {
+  const settings = normalizeModelKeySettings({ model: "gpt-6.3-astra", effort: "xhigh", activeColor: "#aa33ee" });
+  const { preview, inactivePreview, activePreview } = modelKeyPreviews({ settings, offline: true });
+  assert.equal(preview, renderModelKeyDataUrl({ settings, offline: true }));
+  assert.equal(inactivePreview, renderModelKeyDataUrl({ settings }));
+  assert.equal(activePreview, renderModelKeyDataUrl({ settings, active: true }));
 });
 
 test("active border has a readable edge against dark, light, and middle-tone backgrounds", () => {
@@ -94,8 +147,8 @@ test("active border has a readable edge against dark, light, and middle-tone bac
     const svg = renderModelKeySvg({ settings: normalizeModelKeySettings({ backgroundColor }), active: true });
     const border = svg.match(/<g data-active="true">([\s\S]*?)<\/g>/u)?.[1] ?? "";
     const colors = [...border.matchAll(/stroke="(#[0-9a-f]{6})"/gu)].map((match) => match[1] ?? "");
-    const background = luminance(backgroundColor);
-    assert.equal(colors.length, 2);
+    const background = luminance(fill(svg)!);
+    assert.equal(colors.length, 1);
     assert.ok(colors.some((color) => {
       const edge = luminance(color);
       return (Math.max(edge, background) + 0.05) / (Math.min(edge, background) + 0.05) >= 4.5;
